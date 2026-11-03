@@ -267,7 +267,7 @@
     <section class="atmo-section" aria-labelledby="atmo-time-label">
       <span class="atmo-label" id="atmo-time-label">时段</span>
       <div class="atmo-options atmo-time-options" role="group" aria-labelledby="atmo-time-label">
-        <button class="atmo-option" type="button" data-time="day" aria-pressed="true">
+        <button class="atmo-option" type="button" data-time="day" aria-pressed="false">
           <span class="atmo-option-icon" aria-hidden="true">☀️</span><span>白昼</span>
         </button>
         <button class="atmo-option" type="button" data-time="sunset" aria-pressed="false">
@@ -276,7 +276,7 @@
         <button class="atmo-option" type="button" data-time="blueHour" aria-pressed="false">
           <span class="atmo-option-icon" aria-hidden="true">🌆</span><span>蓝调时刻</span>
         </button>
-        <button class="atmo-option" type="button" data-time="dusk" aria-pressed="false">
+        <button class="atmo-option" type="button" data-time="dusk" aria-pressed="true">
           <span class="atmo-option-icon" aria-hidden="true">🌙</span><span>傍晚</span>
         </button>
       </div>
@@ -284,10 +284,10 @@
     <section class="atmo-section" aria-labelledby="atmo-weather-label">
       <span class="atmo-label" id="atmo-weather-label">天气</span>
       <div class="atmo-options atmo-weather-options" role="group" aria-labelledby="atmo-weather-label">
-        <button class="atmo-option" type="button" data-weather="clear" aria-pressed="true">
+        <button class="atmo-option" type="button" data-weather="clear" aria-pressed="false">
           <span class="atmo-option-icon" aria-hidden="true">☀️</span><span>晴天</span>
         </button>
-        <button class="atmo-option" type="button" data-weather="rain" aria-pressed="false">
+        <button class="atmo-option" type="button" data-weather="rain" aria-pressed="true">
           <span class="atmo-option-icon" aria-hidden="true">🌧️</span><span>下雨</span>
         </button>
         <button class="atmo-option" type="button" data-weather="snow" aria-pressed="false">
@@ -304,8 +304,8 @@
     </button>
     <button class="atmo-trigger" id="atmo-trigger" type="button" aria-expanded="false" aria-controls="atmo-panel">
       <span class="atmo-trigger-main">
-        <span id="atmo-summary-icon" aria-hidden="true">☀️</span>
-        <span id="atmo-summary">晴天 · 白昼</span>
+        <span id="atmo-summary-icon" aria-hidden="true">🌧️</span>
+        <span id="atmo-summary">下雨 · 傍晚</span>
       </span>
       <span class="atmo-chevron" aria-hidden="true">▲</span>
     </button>
@@ -7059,10 +7059,13 @@
     }
   };
 
-  const atmosphereState = {
-    time: 'day',
-    weather: 'clear'
-  };
+  const DEFAULT_ATMOSPHERE_STATE = Object.freeze({
+    time: 'dusk',
+    weather: 'rain'
+  });
+  const ATMOSPHERE_STORAGE_KEY = 'sakura-atmosphere-dusk-rain';
+
+  const atmosphereState = { ...DEFAULT_ATMOSPHERE_STATE };
 
   const atmosphereCurrent = {
     overcast: 0,
@@ -8361,16 +8364,16 @@
 
   function normalizeAtmosphereState(value) {
     return {
-      time: atmosphereTimePresets[value && value.time] ? value.time : 'day',
-      weather: atmosphereWeatherPresets[value && value.weather] ? value.weather : 'clear'
+      time: atmosphereTimePresets[value && value.time] ? value.time : DEFAULT_ATMOSPHERE_STATE.time,
+      weather: atmosphereWeatherPresets[value && value.weather] ? value.weather : DEFAULT_ATMOSPHERE_STATE.weather
     };
   }
 
   function readSavedAtmosphereState() {
     try {
-      return normalizeAtmosphereState(JSON.parse(localStorage.getItem('sakura-atmosphere') || '{}'));
+      return normalizeAtmosphereState(JSON.parse(localStorage.getItem(ATMOSPHERE_STORAGE_KEY) || '{}'));
     } catch {
-      return { time: 'day', weather: 'clear' };
+      return { ...DEFAULT_ATMOSPHERE_STATE };
     }
   }
 
@@ -8406,7 +8409,7 @@
 
     if (options.persist !== false) {
       try {
-        localStorage.setItem('sakura-atmosphere', JSON.stringify(atmosphereState));
+        localStorage.setItem(ATMOSPHERE_STORAGE_KEY, JSON.stringify(atmosphereState));
       } catch {
         // Ignore storage errors in restricted webviews.
       }
