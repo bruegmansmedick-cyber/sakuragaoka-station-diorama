@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://bruegmansmedick-cyber.github.io/sakuragaoka-station-diorama/">
-    <img src="./assets/preview.webp" alt="桜ヶ丘駅日式樱花车站 3D 微缩景观预览" width="960">
+    <img src="./assets/preview.webp" alt="桜ヶ丘駅日式樱花车站 3D 微缩景观（夕阳雪景）预览" width="960">
   </a>
 </p>
 
