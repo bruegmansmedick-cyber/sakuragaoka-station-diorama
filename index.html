@@ -253,6 +253,7 @@
       }
     }
   </style>
+  <script src="./assets/citlali-atlas.js"></script>
   <script src="./vendor/three.min.js"></script>
   <script src="./vendor/OrbitControls.js"></script>
   <script src="./vendor/BufferGeometryUtils.js"></script>
@@ -409,11 +410,11 @@
       uniform float uOvercast;
       varying vec3 vLocalDir;
       void main() {
-        float h = clamp((vLocalDir.y + 0.08) / 0.92, 0.0, 1.0);
+        float h = clamp((vLocalDir.y + 0.39) / 1.28, 0.0, 1.0);
         vec3 col = mix(uHorizon, uMidSky, smoothstep(0.0, 0.42, h));
         col = mix(col, uZenith, smoothstep(0.42, 1.0, h));
         // Subtle clean atmospheric horizon belt without blurry cloud noise
-        float horizonGlow = pow(1.0 - clamp(abs(vLocalDir.y), 0.0, 1.0), 4.0) * 0.14;
+        float horizonGlow = pow(1.0 - clamp(abs(vLocalDir.y), 0.0, 1.0), 4.0) * 0.045;
         col += uHorizon * horizonGlow * (1.0 - uOvercast * 0.7);
         col = mix(col, uOvercastColor, uOvercast * 0.68);
         gl_FragColor = vec4(col, 1.0);
@@ -444,7 +445,8 @@
   sunLight.shadow.camera.right = dCam;
   sunLight.shadow.camera.top = dCam;
   sunLight.shadow.camera.bottom = -dCam;
-  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.bias = -0.00026;
+  sunLight.shadow.normalBias = 0.021;
   scene.add(sunLight);
 
   const fillLight = new THREE.DirectionalLight(0xdbeeff, 0.34);
@@ -483,9 +485,7 @@
         float luma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
         gl_FragColor.rgb = clamp(mix(vec3(luma), gl_FragColor.rgb, uSatBoost), 0.0, 1.0);
         if (uIsTrain > 0.5) {
-          float edgeFade = smoothstep(18.9, 13.8, abs(vWorldPosCloud.x));
-          gl_FragColor.a *= (uTrainOpacity * edgeFade);
-          if (gl_FragColor.a < 0.01) discard;
+          gl_FragColor.a *= uTrainOpacity;
         }
         #include <dithering_fragment>
         `
@@ -519,7 +519,8 @@
     const mat = new THREE.MeshToonMaterial({
       color: baseCol,
       gradientMap: toonGradient,
-      transparent: opts.transparent || isTrainMat || false,
+      transparent: opts.transparent || false,
+      clipShadows: isTrainMat,
       opacity: opts.opacity !== undefined ? opts.opacity : 1.0,
       side: opts.side || THREE.FrontSide,
       map: opts.map || null,
@@ -564,8 +565,7 @@
       varying vec3 vWorldPos;
       void main() {
         #include <clipping_planes_fragment>
-        float edgeFade = smoothstep(18.9, 13.8, abs(vWorldPos.x));
-        float alpha = 0.42 * uTrainOpacity * edgeFade;
+        float alpha = 0.42 * uTrainOpacity;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(0.15, 0.21, 0.27, alpha);
       }
@@ -616,7 +616,7 @@
         const canBatch = material &&
           !material.isShaderMaterial &&
           !material.transparent &&
-          !(material.clippingPlanes && material.clippingPlanes.length) &&
+          (!material.clippingPlanes?.length || material.clippingPlanes === trainClipPlanes) &&
           !node.customDepthMaterial &&
           Object.keys(node.geometry.morphAttributes || {}).length === 0;
 
@@ -642,7 +642,7 @@
 
       if (node.isLineSegments && node.material && !Array.isArray(node.material)) {
         const material = node.material;
-        if (!material.isShaderMaterial && !(material.clippingPlanes && material.clippingPlanes.length)) {
+        if (material === trainInkEdgeMat || (!material.isShaderMaterial && !material.clippingPlanes?.length)) {
           const relativeMatrix = new THREE.Matrix4().multiplyMatrices(rootInverse, node.matrixWorld);
           const geometry = node.geometry.clone().applyMatrix4(relativeMatrix);
           const key = [material.uuid, node.renderOrder, geometry.index ? 'indexed' : 'non-indexed', attributeSignature(geometry)].join('|');
@@ -833,6 +833,7 @@
   plazaTileTex.wrapS = THREE.RepeatWrapping;
   plazaTileTex.wrapT = THREE.RepeatWrapping;
   plazaTileTex.repeat.set(6, 4);
+  plazaTileTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const plazaTileMat = makeToonMat(0xffffff, { map: plazaTileTex });
 
   // Main asphalt road surface
@@ -1287,9 +1288,9 @@
     });
   });
 
-  // East & West boundary concrete retaining wall portals framing the track entry/exit
+  // The east end remains open between the two retaining walls.
   const concreteMat = makeToonMat(0xc5c9cc);
-  [-HALF_BASE + 0.25, HALF_BASE - 0.25].forEach((bx) => {
+  [HALF_BASE - 0.25].forEach((bx) => {
     addAnimeMesh(dioramaGroup, new THREE.BoxGeometry(0.45, 1.35, 1.2), concreteMat, {
       position: new THREE.Vector3(bx, 0.88, trackCenterZ - 2.35)
     });
@@ -1353,6 +1354,7 @@
   platformSurfaceTex.wrapS = THREE.RepeatWrapping;
   platformSurfaceTex.wrapT = THREE.ClampToEdgeWrapping;
   platformSurfaceTex.repeat.set(8, 1);
+  platformSurfaceTex.anisotropy = plazaTileTex.anisotropy;
 
   // Platform base (-16.8 to +10.2 along X, -11.7 to -7.65 along Z)
   addAnimeMesh(dioramaGroup, new THREE.BoxGeometry(27.0, 1.12, 4.05), makeToonMat(0x9e9b95), {
@@ -1362,19 +1364,18 @@
     position: new THREE.Vector3(-3.3, 1.34, (PLATFORM_NORTH_EDGE + PLATFORM_SOUTH_EDGE) / 2)
   });
 
-  // Stepped transition ramp between Station Concourse (z = -6.80, y = 0.62) and Platform (z = -7.65, y = 1.38)
-  for (let s = 0; s < 4; s++) {
-    addAnimeMesh(dioramaGroup, new THREE.BoxGeometry(3.4, 0.18, 0.32), makeToonMat(0xd5cfc4), {
-      position: new THREE.Vector3(-0.75, 0.70 + s * 0.18, -6.95 - s * 0.22)
-    });
+  // Four risers to the platform and two to the concourse, aligned with the middle lane.
+  for (let i = 0; i < 4; i++) {
+    const height = (PLATFORM_TOP_Y - 0.65) * (i + 1) / 4;
+    block(dioramaGroup, makeToonMat(0xbeb5a4), -0.75, 0.65 + height / 2, -6.87 - i * 0.22,
+      3.48, height, 0.22, true);
   }
-  // Wide granite entrance steps connecting Forecourt Plaza (y = 0.38) to Station South Entrance (y = 0.62)
-  addAnimeMesh(dioramaGroup, new THREE.BoxGeometry(3.8, 0.12, 0.68), makeToonMat(0xd5cfc4), {
-    position: new THREE.Vector3(-0.75, 0.44, -1.05)
-  });
-  addAnimeMesh(dioramaGroup, new THREE.BoxGeometry(3.6, 0.12, 0.42), makeToonMat(0xe5dfd5), {
-    position: new THREE.Vector3(-0.75, 0.54, -1.18)
-  });
+  for (let i = 0; i < 2; i++) {
+    const z = -0.68 - i * 0.28;
+    const y = 0.515 + 0.135 * i;
+    block(dioramaGroup, makeToonMat(0xbfb3a4), -0.75, y - 0.0675, z, 3.76 - 0.12 * i, 0.135, 0.28, true);
+    block(dioramaGroup, makeToonMat(0x726353), -0.75, y - 0.048, z + 0.141, 3.72 - 0.12 * i, 0.022, 0.009);
+  }
 
   // Reflective water puddles on open-air forecourt & asphalt roadway (never under the platform canopy!)
   // Hidden on clear days; forms gradually after sustained rain and reflects sky, lamps, signals & ripples.
@@ -1487,7 +1488,8 @@
   const animeGlassMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: globalUniforms.uTime,
-      uTrainX: puddleUniforms.uTrainX
+      uTrainX: puddleUniforms.uTrainX,
+      uEvening: { value: 0 }
     },
     transparent: true,
     depthWrite: false,
@@ -1498,7 +1500,7 @@
       varying vec2 vUv;
       void main() {
         vUv = uv;
-        vNormal = normalize(normalMatrix * normal);
+        vNormal = normalize(mat3(modelMatrix) * normal);
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -1507,6 +1509,7 @@
     fragmentShader: `
       uniform float uTime;
       uniform float uTrainX;
+      uniform float uEvening;
       varying vec3 vWorldPos;
       varying vec3 vNormal;
       varying vec2 vUv;
@@ -1520,8 +1523,11 @@
           trainSweep = smoothstep(6.8, 4.5, abs(vWorldPos.x - uTrainX)) * 0.22;
         }
         vec3 col = mix(baseTint, vec3(0.55, 0.88, 0.72), trainSweep) + vec3(diagStreak * 0.22 + fresnel * 0.35);
-        float alpha = clamp(0.16 + fresnel * 0.24 + diagStreak * 0.14 + trainSweep * 0.15, 0.14, 0.46);
-        gl_FragColor = vec4(col, alpha);
+        float alpha = clamp(0.083 + fresnel * 0.18 + diagStreak * 0.068 + trainSweep * 0.12, 0.08, 0.31);
+        float band = 1.0 - smoothstep(0.0, 0.52, abs(vUv.y - 0.73));
+        float warmth = uEvening * (0.42 + 0.58 * band);
+        col = mix(col, vec3(1.0, 0.61, 0.18), warmth);
+        gl_FragColor = vec4(col, alpha + 0.36 * warmth);
       }
     `
   });
@@ -1531,6 +1537,7 @@
   stationGroup.position.set(-2.2, 0.38, -4.2);
   dioramaGroup.add(stationGroup);
 
+  const gableX = 1.45;
   const wallCreamMat = makeToonMat(0xfff6e6);
   const warmWoodMat = makeToonMat(0x8c5836);
   const darkTimberMat = makeToonMat(0x4e301d);
@@ -1546,10 +1553,24 @@
       ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, h); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(w, i); ctx.stroke();
     }
-    ctx.fillStyle = '#fdd835';
-    ctx.fillRect(280, 0, 34, h);
-    ctx.fillRect(110, 220, 190, 30);
+    // Top-face UVs run from the rear steps to the forecourt.
+    const lane = Math.round((0.5 + gableX / 11.2) * w);
+    ctx.fillStyle = '#f4ba29';
+    ctx.fillRect(lane - 9, 0, 18, h);
+    ctx.fillRect(110, 304, lane - 110, 31);
+    ctx.fillStyle = '#ffe786';
+    for (let i = -6; i <= 6; i += 4) ctx.fillRect(lane + i, 0, 2, h);
+    for (let i = 0; i < 3; i++) ctx.fillRect(110, 310 + i * 9, lane - 120, 3);
+    for (const y of [0, 238, 304, h - 30]) {
+      ctx.fillStyle = '#e8a419';
+      ctx.fillRect(lane - 9, y, 18, 30);
+      ctx.fillStyle = '#ffdd61';
+      for (let i = -7; i <= 7; i += 4) {
+        for (let j = 2; j < 30; j += 6) ctx.fillRect(lane + i, y + j, 2, 4);
+      }
+    }
   });
+  interiorFloorTex.anisotropy = plazaTileTex.anisotropy;
   addAnimeMesh(stationGroup, new THREE.BoxGeometry(11.6, 0.22, 6.2), graniteBaseMat, {
     position: new THREE.Vector3(0, 0.11, 0)
   });
@@ -1558,165 +1579,287 @@
     outline: false
   });
 
-  const interiorLight1 = new THREE.PointLight(0xfff4d6, 0.95, 11);
-  interiorLight1.position.set(-1.5, 3.1, 0);
-  stationGroup.add(interiorLight1);
+  // Short throws keep the concourse lights off the roof and out of the plaza.
+  const interiorLight1 = new THREE.PointLight(0xffab52, 0, 4.55, 1.45);
+  interiorLight1.position.set(-3.59, 2.48, 0.22);
+  const interiorLight2 = new THREE.PointLight(0xffc276, 0, 3.85, 1.5);
+  interiorLight2.position.set(1.45, 2.64, -0.52);
+  stationGroup.add(interiorLight1, interiorLight2);
 
-  const interiorLight2 = new THREE.PointLight(0xfff4d6, 0.85, 9);
-  interiorLight2.position.set(3.2, 3.1, 0);
-  stationGroup.add(interiorLight2);
-
-  const colPositions = [
-    [-5.5, -2.85], [-2.2, -2.85], [1.2, -2.85], [4.0, -2.85], [5.5, -2.85],
-    [-5.5,  2.85], [-2.2,  2.85], [1.2,  2.85], [4.0,  2.85], [5.5,  2.85],
-    [-5.5,  0.0],  [5.5,   0.0]
-  ];
-  colPositions.forEach(([cx, cz]) => {
-    addAnimeMesh(stationGroup, new THREE.BoxGeometry(0.26, 3.4, 0.26), darkTimberMat, {
-      position: new THREE.Vector3(cx, 1.9, cz)
-    });
-  });
-
-  // Upper wall frieze beam around the perimeter
-  addAnimeMesh(stationGroup, new THREE.BoxGeometry(11.3, 0.55, 0.24), wallCreamMat, {
-    position: new THREE.Vector3(0, 3.35, 2.85)
-  });
-  addAnimeMesh(stationGroup, new THREE.BoxGeometry(11.3, 0.55, 0.24), wallCreamMat, {
-    position: new THREE.Vector3(0, 3.35, -2.85)
-  });
-  [-5.5, 5.5].forEach((sx) => {
-    addAnimeMesh(stationGroup, new THREE.BoxGeometry(0.24, 0.55, 5.9), wallCreamMat, {
-      position: new THREE.Vector3(sx, 3.35, 0)
-    });
-  });
-
-  // Lower wooden wainscot walls leaving wide central entrance & exit doorways
-  [[-2.85, 2.85, 5.1], [4.30, 2.85, 2.3], [-2.85, -2.85, 5.1], [4.30, -2.85, 2.3]].forEach(([wx, wz, ww]) => {
-    addAnimeMesh(stationGroup, new THREE.BoxGeometry(ww, 0.85, 0.20), warmWoodMat, {
-      position: new THREE.Vector3(wx, 0.64, wz)
-    });
-    // Snow on exterior window sills
-    addSnowAccent(
-      stationGroup,
-      new THREE.BoxGeometry(ww - 0.08, 0.04, 0.12),
-      new THREE.Vector3(wx, 1.08, wz + (wz > 0 ? 0.11 : -0.11))
-    );
-    const winMesh = new THREE.Mesh(new THREE.PlaneGeometry(ww - 0.1, 2.02), animeGlassMat);
-    winMesh.position.set(wx, 2.08, wz);
-    winMesh.renderOrder = 2;
-    stationGroup.add(winMesh);
-  });
-
-  [-2.85, 2.85].forEach((dz) => {
-    addAnimeMesh(stationGroup, new THREE.BoxGeometry(0.12, 2.55, 0.24), darkTimberMat, {
-      position: new THREE.Vector3(-0.25, 1.52, dz)
-    });
-    addAnimeMesh(stationGroup, new THREE.BoxGeometry(0.12, 2.55, 0.24), darkTimberMat, {
-      position: new THREE.Vector3(3.12, 1.52, dz)
-    });
-  });
-
-  // East & West side lower walls and big windows
-  [-5.5, 5.5].forEach((sx) => {
-    addAnimeMesh(stationGroup, new THREE.BoxGeometry(0.20, 0.85, 5.5), warmWoodMat, {
-      position: new THREE.Vector3(sx, 0.64, 0)
-    });
-    addSnowAccent(
-      stationGroup,
-      new THREE.BoxGeometry(0.12, 0.04, 5.4),
-      new THREE.Vector3(sx + (sx > 0 ? 0.11 : -0.11), 1.08, 0)
-    );
-    const sideGlass = new THREE.Mesh(new THREE.PlaneGeometry(5.3, 2.02), animeGlassMat);
-    sideGlass.rotation.y = Math.PI / 2;
-    sideGlass.position.set(sx, 2.08, 0);
-    sideGlass.renderOrder = 2;
-    stationGroup.add(sideGlass);
-  });
-
-  // Pitched Japanese tiled roof with glass skylight & triangular entrance gable
+  block(stationGroup, graniteBaseMat, gableX, 0.245, 3.0, 3.64, 0.05, 0.20);
+  // Station-local coordinates. The middle lane, both openings and the steps share one axis.
   const roofGroup = new THREE.Group();
-  roofGroup.position.set(0, 3.62, 0);
   stationGroup.add(roofGroup);
+  const roofSurfaces = [];
+  const timber = makeToonMat(0x582e1c, { boostHSL: false, saturationBoost: 1.05 });
+  const oak = makeToonMat(0x984923, { boostHSL: false });
+  const trim = makeToonMat(0xd99850, { boostHSL: false });
+  const brass = makeToonMat(0xb57732, { boostHSL: false });
+  const zinc = makeToonMat(0x253e46, { boostHSL: false });
+  const shadowWood = makeToonMat(0x291715);
+  const stone = makeToonMat(0x82786d, { boostHSL: false });
+  const tileLip = makeToonMat(0x23374e);
+  const tileCrown = makeToonMat(0x425e7a);
+  const lampMilk = makeToonMat(0xf5dea7, { emissive: 0xffac42, emissiveIntensity: 0.12, cloudShadow: false });
+  const woodGrain = createCanvasTexture(128, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#af6238';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 46; i++) {
+      const x = i * 2.85;
+      ctx.strokeStyle = i % 3 ? '#6f311f45' : '#ffc37945';
+      ctx.lineWidth = 1 + Math.sin(i * 17) * 0.75;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.bezierCurveTo(x + 7 * Math.cos(i), 90, x - 6, 180, x, h);
+      ctx.stroke();
+    }
+    const shade = ctx.createLinearGradient(0, 0, 0, h);
+    shade.addColorStop(0, '#30150570');
+    shade.addColorStop(0.25, '#30150500');
+    shade.addColorStop(1, '#30150538');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, w, h);
+  });
+  const cedar = makeToonMat(0xffffff, { map: woodGrain, saturationBoost: 1.08 });
 
-  const sideGableShape = new THREE.Shape();
-  sideGableShape.moveTo(-3.05, 0);
-  sideGableShape.lineTo(3.05, 0);
-  sideGableShape.lineTo(0, 1.22);
-  sideGableShape.closePath();
-  const sideGableGeo = new THREE.ExtrudeGeometry(sideGableShape, { depth: 0.20, bevelEnabled: false });
-  sideGableGeo.rotateY(Math.PI / 2);
-  [-5.60, 5.40].forEach((gx) => {
-    addAnimeMesh(roofGroup, sideGableGeo, wallCreamMat, {
-      position: new THREE.Vector3(gx, 0.0, 0)
+  function block(parent, mat, x, y, z, w, h, d, outlined = false) {
+    return addAnimeMesh(parent, new THREE.BoxGeometry(w, h, d), mat, {
+      position: new THREE.Vector3(x, y, z), outline: outlined
     });
-  });
-
-  [-3.85, 3.85].forEach((rx) => {
-    addAnimeMesh(roofGroup, new THREE.BoxGeometry(4.3, 0.16, 3.55), roofTileMat, {
-      position: new THREE.Vector3(rx, 0.60, -1.48),
-      rotation: new THREE.Euler(-0.36, 0, 0)
+  }
+  function strut(parent, mat, a, b, size, depth = size) {
+    const start = new THREE.Vector3(...a);
+    const dir = new THREE.Vector3(...b).sub(start);
+    const center = start.clone().addScaledVector(dir, 0.5);
+    const beam = block(parent, mat, ...center.toArray(), size, dir.length(), depth);
+    beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    return beam;
+  }
+  function tube(parent, mat, x, y, z, radius, length, axis = 'y', sides = 10) {
+    const rod = addAnimeMesh(parent, new THREE.CylinderGeometry(radius, radius, length, sides), mat, {
+      position: new THREE.Vector3(x, y, z), outline: false
     });
-  });
-  addAnimeMesh(roofGroup, new THREE.BoxGeometry(4.3, 0.16, 3.55), roofTileMat, {
-    position: new THREE.Vector3(-3.85, 0.60, 1.48),
-    rotation: new THREE.Euler(0.36, 0, 0)
-  });
-  addAnimeMesh(roofGroup, new THREE.BoxGeometry(2.45, 0.16, 3.55), roofTileMat, {
-    position: new THREE.Vector3(4.78, 0.60, 1.48),
-    rotation: new THREE.Euler(0.36, 0, 0)
-  });
+    if (axis === 'x') rod.rotation.z = Math.PI / 2;
+    if (axis === 'z') rod.rotation.x = Math.PI / 2;
+    return rod;
+  }
+  function frameAt(parent, x, y, z, yaw = 0) {
+    const frame = new THREE.Group();
+    frame.position.set(x, y, z);
+    frame.rotation.y = yaw;
+    parent.add(frame);
+    return frame;
+  }
 
-  addAnimeMesh(roofGroup, new THREE.BoxGeometry(12.0, 0.22, 0.28), roofTileMat, {
-    position: new THREE.Vector3(0, 1.22, 0)
-  });
+  const stationGlass = animeGlassMat.clone();
+  stationGlass.uniforms.uTrainX = puddleUniforms.uTrainX;
+  stationGlass.uniforms.uTime = globalUniforms.uTime;
 
-  const skylightFront = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.3), animeGlassMat);
-  skylightFront.position.set(-1.6, 0.64, 1.45);
-  skylightFront.rotation.x = -Math.PI / 2 + 0.36;
-  skylightFront.renderOrder = 2;
-  roofGroup.add(skylightFront);
+  // Recessed glazing, sash bars, transoms, cedar boards and jointed stone plinth.
+  function windowBay(x, z, width, yaw, lights) {
+    const bay = frameAt(stationGroup, x, 0, z, yaw);
+    block(bay, shadowWood, 0, 0.71, 0, width, 0.94, 0.16);
+    const boards = Math.round(width / 0.195);
+    for (let i = 0; i < boards; i++) {
+      const u = width * ((i + 0.5) / boards - 0.5);
+      block(bay, cedar, u, 0.835, 0.07, width / boards - 0.013, 0.58, 0.098);
+    }
+    for (let i = 0; i < lights; i++) {
+      const u = width * ((i + 0.5) / lights - 0.5);
+      block(bay, i % 3 === 0 ? stone : graniteBaseMat, u, 0.39, 0.065, width / lights - 0.018, 0.29, 0.19);
+    }
+    block(bay, timber, 0, 0.55, 0.1, width, 0.066, 0.17);
+    block(bay, oak, 0, 1.155, 0.10, width, 0.095, 0.35, true);
+    block(bay, trim, 0, 1.205, 0.14, width, 0.022, 0.29);
+    addSnowAccent(bay, new THREE.BoxGeometry(width - 0.06, 0.035, 0.135), new THREE.Vector3(0, 1.23, 0.206));
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(width, 1.54), stationGlass);
+    pane.position.set(0, 1.97, -0.025);
+    pane.renderOrder = 2;
+    bay.add(pane);
+    for (let i = 0; i <= lights; i++) {
+      const u = width * (i / lights - 0.5);
+      block(bay, i % 2 ? oak : timber, u, 1.98, 0.018, i % 2 ? 0.047 : 0.085, 1.56, 0.136);
+      if (i < lights) block(bay, oak, u + width / lights * 0.5, 2.553, 0.01, 0.032, 0.32, 0.082);
+    }
+    block(bay, timber, 0, 2.375, 0.024, width, 0.077, 0.13);
+    block(bay, oak, 0, 2.75, 0, width, 0.12, 0.21);
+    block(bay, wallCreamMat, 0, 3.045, 0, width, 0.47, 0.16);
+    block(bay, timber, 0, 3.305, 0, width, 0.14, 0.24);
+    for (let i = 1; i < lights; i += 2) {
+      block(bay, timber, width * (i / lights - 0.5), 3.04, 0.093, 0.085, 0.48, 0.09);
+    }
+  }
+  for (const side of [-1, 1]) {
+    const yaw = side > 0 ? 0 : Math.PI;
+    windowBay(-3.025, side * 2.85, 4.95, yaw, 8);
+    windowBay(4.475, side * 2.85, 2.05, yaw, 4);
+    windowBay(side * 5.5, 0, 5.7, side * Math.PI / 2, 8);
+    for (const x of [-5.5, -3.025, 5.5]) {
+      block(stationGroup, timber, x, 1.81, side * 2.85, 0.2, 3.19, 0.25, true);
+      block(stationGroup, stone, x, 0.394, side * 2.85, 0.26, 0.36, 0.31);
+    }
+  }
 
-  const skylightBack = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.3), animeGlassMat);
-  skylightBack.position.set(0, 0.64, -1.45);
-  skylightBack.rotation.x = -Math.PI / 2 - 0.36;
-  skylightBack.renderOrder = 2;
-  roofGroup.add(skylightBack);
+  // A taller through-hall with a covered forecourt. The outer posts land beside the stair.
+  const frontZ = 4.02;
+  const rearZ = -2.85;
+  const hallHalf = 2;
+  const peak = 5.82;
+  const pitch = 0.645;
+  for (const side of [-1, 1]) {
+    const x = gableX + side * hallHalf;
+    for (const z of [rearZ, 2.85, frontZ]) {
+      const foot = z === frontZ ? 0 : 0.22;
+      block(stationGroup, timber, x, (foot + 4.46) / 2, z, 0.245, 4.46 - foot, 0.25, true);
+      block(stationGroup, stone, x, foot + 0.155, z, 0.34, 0.31, 0.34, true);
+      block(stationGroup, zinc, x, foot + 0.38, z, 0.262, 0.17, 0.27);
+      block(stationGroup, brass, x, foot + 0.469, z, 0.27, 0.028, 0.28);
+      block(stationGroup, oak, x, 3.17, z, 0.38, 0.12, 0.36);
+      block(stationGroup, timber, x, 3.28, z, 0.51, 0.12, 0.41);
+      if (z !== 2.85) {
+        strut(stationGroup, timber, [x, 2.54, z], [x - side * 0.85, 3.4, z], 0.145, 0.17);
+        strut(stationGroup, oak, [x, 2.62, z], [x, 3.4, z + (z < 0 ? 0.8 : -0.8)], 0.135);
+      }
+    }
+    block(stationGroup, timber, x, 3.43, 0.58, 0.24, 0.18, 7.31);
+    block(stationGroup, wallCreamMat, x, 3.96, 0.58, 0.14, 1.0, 6.85);
+    block(stationGroup, timber, x, 4.433, 0.58, 0.23, 0.15, 7.32);
+    for (let i = 0; i < 9; i++) block(stationGroup, oak, x, 3.96, -2.55 + i * 0.78, 0.2, 0.92, 0.082);
+  }
+  function gable(parent, width, rise, mat) {
+    const shape = new THREE.Shape();
+    shape.moveTo(-width / 2, 0);
+    shape.lineTo(0, rise);
+    shape.lineTo(width / 2, 0);
+    shape.closePath();
+    addAnimeMesh(parent, new THREE.ExtrudeGeometry(shape, { depth: 0.13, bevelEnabled: false }), mat, { outline: false });
+  }
+  for (const z of [frontZ, rearZ]) {
+    const face = frameAt(roofGroup, gableX, 0, z, z > 0 ? 0 : Math.PI);
+    block(face, timber, 0, 3.43, 0, 4.53, 0.21, 0.31, true);
+    block(face, trim, 0, 3.55, 0, 4.21, 0.045, 0.29);
+    block(face, wallCreamMat, 0, 3.96, 0, 4.0, 0.8, 0.17);
+    block(face, timber, 0, 4.39, 0, 4.25, 0.14, 0.3);
+    gable(frameAt(face, 0, 4.42, -0.07), 4, pitch * 2, wallCreamMat);
+    for (const side of [-1, 1]) {
+      for (let i = 1; i < 5; i++) {
+        const h = (2 - i * 0.37) * pitch;
+        block(face, oak, side * i * 0.37, 4.43 + h / 2, 0.083, 0.066, h, 0.094);
+      }
+      strut(face, timber, [0, 5.71, 0.2], [side * 2.42, 4.15, 0.2], 0.18, 0.18);
+      strut(face, trim, [0, 5.738, 0.302], [side * 2.42, 4.178, 0.302], 0.036, 0.03);
+      for (let i = 0; i < 4; i++) block(face, oak, side * (1.45 + i * 0.12), 3.95, 0.11, 0.046, 0.76, 0.08);
+      block(face, brass, side * 2.11, 3.43, 0.165, 0.083, 0.083, 0.025);
+    }
+  }
+  // Frosted pendants and paired timber brackets leave the opening unobstructed.
+  for (const side of [-1, 1]) {
+    const x = gableX + side * 1.52;
+    tube(stationGroup, zinc, x, 3.14, 3.91, 0.022, 0.54);
+    tube(stationGroup, lampMilk, x, 2.75, 3.91, 0.134, 0.33, 'y', 8);
+    for (const y of [2.57, 2.93]) tube(stationGroup, zinc, x, y, 3.91, 0.153, 0.052, 'y', 8);
+    for (const dx of [-0.096, 0.096]) block(stationGroup, brass, x + dx, 2.75, 4, 0.014, 0.345, 0.018);
+  }
+  const porchLight = new THREE.PointLight(0xff882d, 0, 4.15, 1.45);
+  porchLight.position.set(gableX, 2.84, 3.72);
+  stationGroup.add(porchLight);
 
-  const gableX = 1.45;
-  const frontGableShape = new THREE.Shape();
-  frontGableShape.moveTo(-2.10, 0.0);
-  frontGableShape.lineTo(2.10, 0.0);
-  frontGableShape.lineTo(2.10, 0.56);
-  frontGableShape.lineTo(0.0, 1.76);
-  frontGableShape.lineTo(-2.10, 0.56);
-  frontGableShape.closePath();
-
-  const frontGableExtrude = new THREE.ExtrudeGeometry(frontGableShape, {
-    depth: 1.95,
-    bevelEnabled: false
-  });
-  addAnimeMesh(roofGroup, frontGableExtrude, wallCreamMat, {
-    position: new THREE.Vector3(gableX, 0.0, 1.02)
-  });
-
-  [-1, 1].forEach((side) => {
-    addAnimeMesh(roofGroup, new THREE.BoxGeometry(2.52, 0.16, 2.32), roofTileMat, {
-      position: new THREE.Vector3(gableX + side * 1.08, 1.18, 2.02),
-      rotation: new THREE.Euler(0, 0, -side * 0.52)
-    });
-    addAnimeMesh(roofGroup, new THREE.BoxGeometry(2.48, 0.12, 0.14), darkTimberMat, {
-      position: new THREE.Vector3(gableX + side * 1.06, 1.14, 3.02),
-      rotation: new THREE.Euler(0, 0, -side * 0.52)
-    });
-  });
-  addAnimeMesh(roofGroup, new THREE.BoxGeometry(0.26, 0.20, 2.38), roofTileMat, {
-    position: new THREE.Vector3(gableX, 1.84, 2.02)
-  });
-  addSnowAccent(
-    roofGroup,
-    new THREE.BoxGeometry(0.30, 0.055, 2.40),
-    new THREE.Vector3(gableX, 1.96, 2.02)
-  );
+  // Each panel has local +Z down the fall. Weather layers reuse the exact panel
+  // transforms, leaving the skylight clear even with fully accumulated snow.
+  function tiledPanel(x, y, z, yaw, slope, width, run, glazed = false) {
+    const angle = Math.atan(slope);
+    const length = run / Math.cos(angle);
+    const panel = frameAt(roofGroup, x, y, z, yaw);
+    panel.rotation.order = 'YXZ';
+    panel.rotation.x = angle;
+    if (glazed) {
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(width, length), animeGlassMat);
+      glass.rotation.x = -Math.PI / 2;
+      glass.position.y = 0.025;
+      glass.renderOrder = 2;
+      panel.add(glass);
+      for (const s of [-1, 1]) {
+        block(panel, timber, s * width / 2, 0, 0, 0.108, 0.23, length);
+        block(panel, brass, s * width / 2, 0.12, 0, 0.06, 0.024, length);
+        block(panel, zinc, 0, 0.015, s * length / 2, width, 0.22, 0.098);
+      }
+      for (const s of [-1, 1]) block(panel, zinc, s * width * 0.335, 0.05, 0, 0.04, 0.064, length);
+      return;
+    }
+    block(panel, timber, 0, -0.098, 0, width, 0.13, length);
+    block(panel, roofTileMat, 0, -0.013, 0, width, 0.075, length);
+    const rows = Math.round(length / 0.32);
+    for (let i = 1; i <= rows; i++) {
+      const u = (i - 0.5) * length / rows - length / 2;
+      const tile = block(panel, roofTileMat, 0, 0.034, u, width, 0.042, length / rows + 0.009);
+      tile.rotation.x = -0.095;
+      block(panel, tileLip, 0, 0.041, u + length / rows * 0.5, width, 0.041, 0.022);
+    }
+    const count = Math.round(width / 0.247);
+    for (let i = 0; i < count; i++) {
+      const u = width * ((i + 0.5) / count - 0.5);
+      tube(panel, tileCrown, u, 0.045, 0, 0.048, length + 0.02, 'z', 8);
+      tube(panel, tileLip, u, 0.045, length / 2, 0.058, 0.052, 'z', 10);
+    }
+    roofSurfaces.push({ panel, width, length, snow: 0.095, wet: 0.063 });
+  }
+  function ridge(x, y, z, yaw, length) {
+    const r = frameAt(roofGroup, x, y, z, yaw);
+    block(r, tileLip, 0, 0.063, 0, 0.255, 0.144, length);
+    tube(r, tileCrown, 0, 0.16, 0, 0.11, length + 0.07, 'z');
+    for (const s of [-1, 1]) {
+      tube(r, tileLip, 0, 0.15, s * length / 2, 0.158, 0.11, 'z', 12);
+      tube(r, tileCrown, 0, 0.15, s * (length / 2 + 0.059), 0.097, 0.02, 'z', 12);
+    }
+    roofSurfaces.push({ panel: r, width: 0.162, length, snow: 0.269 });
+  }
+  // Wings run east-west. The lantern roof turns through ninety degrees.
+  for (const [left, right, end] of [[-6.08, -0.55, -1], [3.45, 6.08, 1]]) {
+    const x = (left + right) / 2;
+    const width = right - left;
+    ridge(x, 4.3, 0, Math.PI / 2, width);
+    const endFrame = frameAt(roofGroup, end * 5.5, 3.33, 0, end * Math.PI / 2);
+    gable(endFrame, 5.78, 0.87, wallCreamMat);
+    for (const s of [-1, 1]) {
+      tiledPanel(x, 3.79, s * 1.7, s > 0 ? 0 : Math.PI, 0.30, width, 3.4);
+      strut(endFrame, timber, [0, 0.86, 0.18], [s * 3.42, -0.166, 0.18], 0.133);
+      strut(endFrame, timber, [0, 0.86, 0.55], [s * 3.42, -0.166, 0.55], 0.17);
+      block(endFrame, timber, s * 1.16, 0.26, 0.125, 0.1, 0.53, 0.11);
+      block(roofGroup, timber, x, 3.158, s * 3.35, width, 0.145, 0.12);
+      tube(roofGroup, zinc, x, 3.18, s * 3.47, 0.073, width, 'x');
+      const n = Math.round(width / 0.4);
+      for (let i = 0; i < n; i++) {
+        const u = left + (i + 0.5) * width / n;
+        block(roofGroup, oak, u, 3.145, s * 3.055, 0.092, 0.112, 0.61);
+      }
+      const pipeX = end * 5.64;
+      tube(stationGroup, zinc, pipeX, 1.465, s * 2.98, 0.059, 2.86);
+      strut(stationGroup, zinc, [pipeX, 2.89, s * 2.98], [pipeX, 3.18, s * 3.47], 0.105);
+      for (const h of [0.45, 2.62]) tube(stationGroup, brass, pipeX, h, s * 2.98, 0.077, 0.055);
+    }
+    block(endFrame, timber, 0, 0.41, 0.118, 0.15, 0.86, 0.13);
+  }
+  const eave = 2.42;
+  const aperture = 1.765;
+  for (const side of [-1, 1]) {
+    function hallPanel(z0, z1, u0, u1, glass) {
+      const u = (u0 + u1) * 0.5;
+      tiledPanel(gableX + side * u, peak - pitch * u, (z0 + z1) / 2,
+        side * Math.PI / 2, pitch, z1 - z0, u1 - u0, glass);
+    }
+    hallPanel(-3.45, -2.47, 0, eave);
+    hallPanel(-2.47, 0.27, 0, aperture, true);
+    hallPanel(-2.47, 0.27, aperture, eave);
+    hallPanel(0.27, 4.43, 0, eave);
+    const x = gableX + side * eave;
+    block(roofGroup, timber, x, 4.145, 0.49, 0.125, 0.165, 7.88);
+    tube(roofGroup, zinc, x + side * 0.074, 4.16, 0.49, 0.075, 7.88, 'z');
+    for (let i = 0; i < 18; i++) {
+      block(roofGroup, oak, x - side * 0.19, 4.1, -3.25 + i * 0.44, 0.56, 0.11, 0.097);
+    }
+    strut(roofGroup, zinc, [x + side * 0.074, 4.16, 3.02], [x + side * 0.074, 3.39, 3.41], 0.099);
+  }
+  ridge(gableX, peak, 0.49, 0, 7.88);
 
   // Station Name Signboard ("桜ヶ丘駅")
   const stationSignTex = createCanvasTexture(512, 128, (ctx, w, h) => {
@@ -1734,18 +1877,18 @@
     ctx.fillStyle = '#2e7d32';
     ctx.fillText('SAKURAGAOKA STATION', w / 2, h - 22);
   });
-  addAnimeMesh(roofGroup, new THREE.BoxGeometry(2.35, 0.56, 0.10), makeToonMat(0xffffff, { map: stationSignTex, cloudShadow: false }), {
-    position: new THREE.Vector3(gableX, 0.34, 3.02)
-  });
-  addSnowAccent(
-    roofGroup,
-    new THREE.BoxGeometry(2.39, 0.045, 0.13),
-    new THREE.Vector3(gableX, 0.64, 3.03)
-  );
+  stationSignTex.anisotropy = plazaTileTex.anisotropy;
+  const stationNameMat = new THREE.MeshBasicMaterial({ map: stationSignTex });
+  block(roofGroup, timber, gableX, 3.96, 4.158, 2.79, 0.754, 0.143, true);
+  block(roofGroup, brass, gableX, 3.96, 4.24, 2.708, 0.70, 0.04);
+  block(roofGroup, stationNameMat, gableX, 3.96, 4.275, 2.64, 0.644, 0.048);
+  addSnowAccent(roofGroup, new THREE.BoxGeometry(2.79, 0.039, 0.12), new THREE.Vector3(gableX, 4.35, 4.235));
 
   // Illuminated Station Clock
   const clockGroup = new THREE.Group();
-  clockGroup.position.set(gableX, 1.06, 3.02);
+  clockGroup.position.set(gableX, 4.955, 4.205);
+  clockGroup.scale.setScalar(1.25);
+  tube(clockGroup, brass, 0, 0, -0.033, 0.352, 0.066, 'z', 32);
   roofGroup.add(clockGroup);
   addAnimeMesh(clockGroup, new THREE.CylinderGeometry(0.32, 0.32, 0.08, 24), darkTimberMat, {
     rotation: new THREE.Euler(Math.PI / 2, 0, 0)
@@ -1886,6 +2029,26 @@
     position: new THREE.Vector3(0.08, 1.88, 0)
   });
 
+  // A small glazed ticket counter, lit beneath its wooden header.
+  const ticketHeader = createCanvasTexture(512, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#145447';
+    ctx.fillRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff0c6';
+    ctx.font = 'bold 52px sans-serif';
+    ctx.fillText('きっぷ   TICKETS', w / 2, 67);
+  });
+  const ticketSign = frameAt(ticketOfficeGroup, 0.18, 1.88, 0, Math.PI / 2);
+  block(ticketSign, new THREE.MeshBasicMaterial({ map: ticketHeader }), 0, 0, 0, 1.42, 0.258, 0.022);
+  block(ticketSign, lampMilk, 0, -0.164, 0, 1.31, 0.045, 0.08);
+  for (const s of [-1, 1]) {
+    block(ticketSign, timber, s * 0.70, -0.55, 0, 0.065, 0.89, 0.082);
+    block(ticketSign, brass, s * 0.33, -0.48, 0, 0.024, 0.62, 0.018);
+  }
+  const counterPane = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 0.63), animeGlassMat);
+  counterPane.position.set(0, -0.49, -0.017);
+  ticketSign.add(counterPane);
+
   // Waiting Hall Benches
   [
     [-3.4, -0.55, 0],
@@ -1951,65 +2114,98 @@
     });
   }
 
-  // Automatic Ticket Gates
+  // Four compact machines serve three 0.64-wide lanes. Keep pivots separate
+  // from the batched shells so the original proximity animation still works.
   const gateIndicators = [];
   const gateFlapPairs = [];
-  const gateFlapMat = makeToonMat(0xff5252, {
-    emissive: 0xd32f2f,
-    emissiveIntensity: 0.35,
-    transparent: true,
-    opacity: 0.86,
-    cloudShadow: false
+  const gateFlapMat = makeToonMat(0xc82a35, { emissive: 0xa50809, emissiveIntensity: 0.12, cloudShadow: false });
+  const gateMetal = makeToonMat(0xb0bdc3, { boostHSL: false, cloudShadow: false });
+  const gateEdge = makeToonMat(0xe6edef, { cloudShadow: false });
+  const gateBase = makeToonMat(0x273841, { cloudShadow: false });
+  const gateTop = makeToonMat(0x101b26, { cloudShadow: false });
+  const gateStripe = makeToonMat(0x008990, { cloudShadow: false });
+  const ticketRim = makeToonMat(0xf1ab1a, { cloudShadow: false });
+  function litGraphic(draw) {
+    return new THREE.MeshBasicMaterial({ map: createCanvasTexture(128, 128, draw) });
+  }
+  const arrowFace = litGraphic((ctx, w, h) => {
+    ctx.fillStyle = '#0b1c23';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#55ffac';
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.moveTo(18, 68); ctx.lineTo(64, 23); ctx.lineTo(110, 68);
+    ctx.moveTo(64, 24); ctx.lineTo(64, 115); ctx.stroke();
   });
-
-  [0.1, 1.0, 1.9, 2.8].forEach((gx, gIdx) => {
-    const gate = new THREE.Group();
-    gate.position.set(gx, 0.28, -1.1);
-    stationGroup.add(gate);
-    addAnimeMesh(gate, new THREE.BoxGeometry(0.24, 0.92, 1.42), makeToonMat(0xe0e6eb, { cloudShadow: false }), {
-      position: new THREE.Vector3(0, 0.46, 0)
-    });
-    addAnimeMesh(gate, new THREE.BoxGeometry(0.26, 0.58, 0.76), makeToonMat(0x455a64, { cloudShadow: false }), {
-      position: new THREE.Vector3(0, 0.44, 0),
-      outline: false
-    });
-    addAnimeMesh(gate, new THREE.BoxGeometry(0.25, 0.08, 1.44), makeToonMat(0x1e88e5, { cloudShadow: false }), {
-      position: new THREE.Vector3(0, 0.93, 0),
-      outline: false
-    });
-    [-0.66, 0.66].forEach((ez) => {
-      addAnimeMesh(gate, new THREE.BoxGeometry(0.18, 0.12, 0.10), makeToonMat(0x263238, {
-        emissive: 0x00e676,
-        emissiveIntensity: 0.65,
-        cloudShadow: false
-      }), {
-        position: new THREE.Vector3(0, 0.82, ez),
-        outline: false
-      });
-    });
-    const icMat = makeToonMat(0x00e676, {
-      emissive: 0x00e676,
-      emissiveIntensity: 0.9,
-      cloudShadow: false
-    });
-    const icPad = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.04, 16), icMat);
-    icPad.position.set(0, 0.98, 0.48);
-    gate.add(icPad);
-
-    const icPadBack = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.04, 16), icMat);
-    icPadBack.position.set(0, 0.98, -0.48);
-    gate.add(icPadBack);
-
-    addAnimeMesh(gate, new THREE.BoxGeometry(0.14, 0.06, 0.18), makeToonMat(0x29b6f6, {
-      emissive: 0x29b6f6,
-      emissiveIntensity: 0.6,
-      cloudShadow: false
-    }), {
-      position: new THREE.Vector3(0, 0.98, 0.20),
-      outline: false
-    });
+  const stopFace = litGraphic((ctx, w, h) => {
+    ctx.fillStyle = '#0b1c23';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#ff4841';
+    ctx.beginPath(); ctx.arc(64, 64, 49, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff8ec';
+    ctx.fillRect(28, 56, 72, 16);
+  });
+  const readerFace = litGraphic((ctx, w, h) => {
+    ctx.fillStyle = '#10294a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#7bebff';
+    ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.arc(64, 64, 53, 0, Math.PI * 2); ctx.stroke();
+    ctx.font = 'bold italic 52px sans-serif';
+    ctx.fillStyle = '#eeffff'; ctx.textAlign = 'center';
+    ctx.fillText('IC', 62, 80);
+  });
+  const tapArrow = new THREE.MeshBasicMaterial({color:0xffb238});
+  const tapRing = new THREE.MeshBasicMaterial({color:0x5bcfff});
+  const shellProfile = new THREE.Shape();
+  shellProfile.moveTo(-0.71, 0.095);
+  shellProfile.lineTo(-0.71, 0.75);
+  shellProfile.quadraticCurveTo(-0.71, 0.91, -0.54, 0.91);
+  shellProfile.lineTo(0.54, 0.91);
+  shellProfile.quadraticCurveTo(0.71, 0.91, 0.71, 0.75);
+  shellProfile.lineTo(0.71, 0.095);
+  shellProfile.closePath();
+  const shellGeo = new THREE.ExtrudeGeometry(shellProfile, {
+    depth: 0.224, bevelSize: 0.016, bevelThickness: 0.016, bevelSegments: 2, curveSegments: 5
+  });
+  shellGeo.translate(0, 0, -0.112);
+  shellGeo.rotateY(Math.PI / 2);
+  for (let gIdx = 0; gIdx < 4; gIdx++) {
+    const gate = frameAt(stationGroup, gableX + (gIdx - 1.5) * 0.9, 0.27, -1.1);
+    block(gate, gateBase, 0, 0.051, 0, 0.24, 0.102, 1.36);
+    addAnimeMesh(gate, shellGeo, gateMetal, { outline: false });
+    block(gate, gateTop, 0, 0.929, 0, 0.267, 0.052, 1.144);
+    block(gate, gateEdge, 0, 0.958, 0, 0.249, 0.012, 0.38);
+    const icMat = makeToonMat(0x006a9c, { emissive: 0x21caff, emissiveIntensity: 0.55, cloudShadow: false });
     gateIndicators.push({ mat: icMat, phase: gIdx * 1.3 });
-  });
+    for (const side of [-1, 1]) {
+      const head = frameAt(gate, 0, 0, 0, side > 0 ? 0 : Math.PI);
+      block(head, gateStripe, 0, 0.465, 0.728, 0.244, 0.094, 0.012);
+      block(head, gateBase, 0, 0.644, 0.731, 0.219, 0.229, 0.025);
+      const servesLane = side > 0 ? gIdx > 0 : gIdx < 3;
+      if (gIdx === 2 && side > 0) {
+        block(head,gateTop,0,0.644,0.746,0.177,0.177,0.008);
+        block(head,tapArrow,0,0.626,0.754,0.028,0.097,0.009);
+        for (const sign of [-1,1]) {
+          block(head,tapArrow,0.031*sign,0.677,0.754,0.027,0.092,0.009).rotation.z=sign*0.77;
+        }
+        tube(head,tapRing,0,0.967,0.406,0.114,0.026,'y',24);
+      } else {
+        block(head,servesLane ? arrowFace : stopFace,0,0.644,0.746,0.177,0.177,0.008);
+      }
+      block(head, gateBase, 0, 0.848, 0.668, 0.225, 0.116, 0.077).rotation.x = -0.48;
+      block(head, ticketRim, 0, 0.866, 0.703, 0.191, 0.061, 0.02).rotation.x = -0.48;
+      block(head, gateTop, 0, 0.872, 0.713, 0.157, 0.022, 0.012).rotation.x = -0.48;
+      tube(head, icMat, 0, 0.967, 0.406, 0.105, 0.026, 'y', 24);
+      block(head, readerFace, 0, 0.984, 0.406, 0.179, 0.009, 0.179);
+      block(head, gateTop, 0, 0.98, 0.163, 0.195, 0.052, 0.104).rotation.x = 0.24;
+      block(head, icMat, 0, 1.009, 0.174, 0.13, 0.01, 0.032).rotation.x = 0.24;
+      block(head, gateStripe, 0.13, 0.465, 0, 0.008, 0.094, 1.4);
+      block(head, gateEdge, 0.13, 0.839, 0, 0.009, 0.04, 1.29);
+      for (const z of [-0.28, 0.28]) block(head, gateBase, 0.132, 0.47, z, 0.021, 0.53, 0.069);
+      for (let k = 0; k < 4; k++) block(head, gateBase, 0.13, 0.185 + 0.034 * k, 0, 0.009, 0.014, 0.24);
+    }
+  }
 
   [0.55, 1.45, 2.35].forEach((laneLocalX) => {
     [-0.28, 0.28].forEach((fz) => {
@@ -2055,9 +2251,13 @@
     ctx.fillStyle = '#ffb300';
     ctx.fillText('急行 12:30 鎌倉・江ノ島行', 22, 96);
   });
-  addAnimeMesh(stationGroup, new THREE.BoxGeometry(2.6, 0.52, 0.14), makeToonMat(0xffffff, { map: ledBoardTex, cloudShadow: false }), {
-    position: new THREE.Vector3(1.45, 2.75, -1.1)
-  });
+  const boardZ = 2.665;
+  for (const x of [gableX - 1, gableX + 1]) {
+    block(stationGroup, zinc, x, 3.214, boardZ, 0.042, 0.44, 0.044);
+  }
+  block(stationGroup, timber, gableX, 3.43, boardZ, 3.96, 0.155, 0.155);
+  block(stationGroup, zinc, gableX, 2.775, boardZ, 2.69, 0.615, 0.14, true);
+  block(stationGroup, new THREE.MeshBasicMaterial({ map: ledBoardTex }), gableX, 2.775, boardZ + 0.077, 2.575, 0.527, 0.02);
 
   // Station Kiosk Shop
   const kioskGroup = new THREE.Group();
@@ -2237,20 +2437,87 @@
   dioramaGroup.add(canopyGroup);
 
   const steelPillarMat = makeToonMat(0x37474f);
-  [-8.5, -4.2, 0.0, 4.2, 8.5].forEach((px) => {
-    addAnimeMesh(canopyGroup, new THREE.CylinderGeometry(0.11, 0.11, 2.75, 12), steelPillarMat, {
-      position: new THREE.Vector3(px, 1.375, 0.15)
-    });
-    addAnimeMesh(canopyGroup, new THREE.BoxGeometry(0.14, 0.18, 2.9), steelPillarMat, {
-      position: new THREE.Vector3(px, 2.68, -0.05)
-    });
+  const enamel = makeToonMat(0x719293, { boostHSL: false });
+  const seam = makeToonMat(0x435e6c, { boostHSL: false });
+  const canopySheet = frameAt(canopyGroup, 0, 2.86, -0.05);
+  canopySheet.rotation.x = 0.074;
+  block(canopySheet, seam, 0, 0, 0, 19.6, 0.086, 3.35);
+  // Folded seams and doubled eaves give the thin sheet a readable silhouette.
+  for (let i = 0; i <= 56; i++) {
+    block(canopySheet, enamel, -9.8 + i * 0.35, 0.068, 0, 0.03, 0.068, 3.36);
+  }
+  roofSurfaces.push({ panel: canopySheet, width: 19.6, length: 3.35, snow: 0.099, wet: 0.053 });
+  for (const s of [-1, 1]) {
+    block(canopySheet, zinc, 0, -0.048, s * 1.666, 19.65, 0.146, 0.056);
+    block(canopySheet, trim, 0, -0.035, s * 1.698, 19.66, 0.033, 0.017);
+    block(canopySheet, zinc, s * 9.8, -0.052, 0, 0.078, 0.178, 3.4);
+    block(canopySheet, steelPillarMat, 0, -0.135, s * 1.19, 19.55, 0.19, 0.119);
+    block(canopySheet, oak, 0, -0.225, s * 1.19, 19.57, 0.048, 0.19);
+  }
+  tube(canopySheet, zinc, 0, -0.045, 1.722, 0.068, 19.68, 'x');
+  block(canopyGroup, zinc, 0, 2.7, 0.54, 19.51, 0.173, 0.16);
+  const postXs = [-8.98, -4.28, 0, 4.55, 8.74];
+  for (const x of postXs) {
+    const post = frameAt(canopyGroup, x, 0, 0.54);
+    block(post, stone, 0, 0.114, 0, 0.382, 0.228, 0.38, true);
+    block(post, zinc, 0, 0.244, 0, 0.32, 0.053, 0.319);
+    block(post, enamel, 0, 1.45, 0, 0.127, 2.4, 0.133);
+    block(post, zinc, 0, 0.44, 0, 0.154, 0.36, 0.165);
+    for (const s of [-1, 1]) {
+      block(post, steelPillarMat, 0, 1.43, s * 0.072, 0.165, 2.36, 0.035);
+      block(post, trim, 0, 1.385, s * 0.097, 0.167, 0.065, 0.014);
+      strut(post, enamel, [0, 1.91, 0], [s * 0.86, 2.63, 0], 0.097);
+      strut(post, steelPillarMat, [0, 1.97, 0], [0, 2.57 - s * 0.071, s * 0.93], 0.109);
+      for (const t of [-1, 1]) tube(post, brass, s * 0.118, 0.282, t * 0.12, 0.021, 0.032, 'y', 6);
+    }
+    block(post, zinc, 0, 1.955, 0, 0.213, 0.179, 0.218);
+    block(canopySheet, steelPillarMat, x, -0.263, 0, 0.155, 0.114, 3.15);
+    if (x === postXs[0] || x === postXs[postXs.length - 1]) {
+      tube(post, zinc, 0, 1.055, 0.181, 0.054, 2.11);
+      strut(post, zinc, [0, 2.092, 0.18], [0, 2.696, 1.13], 0.099);
+    }
+  }
+  // Use one shared falloff for the pools under repeated fixtures.
+  const poolMap = createCanvasTexture(128, 128, (ctx, w, h) => {
+    const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gradient.addColorStop(0, '#ffffffff');
+    gradient.addColorStop(0.5, '#ffffff82');
+    gradient.addColorStop(1, '#ffffff00');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, w, h);
   });
-
-  // Corrugated translucent-look canopy roof
-  addAnimeMesh(canopyGroup, new THREE.BoxGeometry(19.6, 0.14, 3.35), makeToonMat(0x4b6b88), {
-    position: new THREE.Vector3(0, 2.82, -0.05),
-    rotation: new THREE.Euler(0.06, 0, 0)
+  const poolMat = new THREE.MeshBasicMaterial({
+    map: poolMap, color: 0xff993c, transparent: true, depthWrite: false,
+    blending: THREE.AdditiveBlending, opacity: 0
   });
+  const contactMat = new THREE.MeshBasicMaterial({
+    map: poolMap, color: 0x1b1320, transparent: true, depthWrite: false, opacity: 0.48
+  });
+  function lightPatch(parent, material, x, y, z, width, length) {
+    const patch = new THREE.Mesh(new THREE.PlaneGeometry(width, length), material);
+    patch.position.set(x, y, z);
+    patch.rotation.x = -Math.PI / 2;
+    patch.renderOrder = 3;
+    parent.add(patch);
+  }
+  for (const x of postXs) lightPatch(canopyGroup, contactMat, x, 0.012, 0.54, 1, 0.95);
+  for (const x of [gableX - 2, gableX + 2]) lightPatch(stationGroup, contactMat, x, 0.013, frontZ, 1.12, 1.08);
+  for (let i = 0; i < 4; i++) {
+    lightPatch(stationGroup, contactMat, gableX + (i - 1.5) * 0.9, 0.275, -1.1, 0.73, 2.14);
+    const x = (postXs[i] + postXs[i + 1]) / 2;
+    block(canopySheet, zinc, x, -0.173, -0.715, 1.9, 0.113, 0.22);
+    block(canopySheet, lampMilk, x, -0.245, -0.715, 1.8, 0.061, 0.169);
+    for (const s of [-1, 1]) block(canopySheet, zinc, x + s * 0.83, -0.092, -0.715, 0.048, 0.17, 0.052);
+    lightPatch(canopyGroup, poolMat, x, 0.017, -0.39, 5.3, 3.56);
+  }
+  const platformLights = [];
+  const benchXs = [-6.2, 5.75];
+  for (const x of benchXs) {
+    const light = new THREE.PointLight(0xffc477, 0, 3.28, 1.65);
+    light.position.set(x, 2.28, -0.59);
+    canopyGroup.add(light);
+    platformLights.push(light);
+  }
 
   // Hanging JR-style Station Nameboard on Platform
   const platSignTex = createCanvasTexture(512, 160, (ctx, w, h) => {
@@ -2268,14 +2535,16 @@
     ctx.font = 'bold 18px sans-serif';
     ctx.fillText('◀ 緑ヶ丘 (Midorigaoka)        霞ヶ浦 (Kasumigaura) ▶', w / 2, h - 25);
   });
-  [-6.2, 6.2].forEach((sx) => {
-    addAnimeMesh(canopyGroup, new THREE.BoxGeometry(2.15, 0.68, 0.10), makeToonMat(0xffffff, { map: platSignTex, cloudShadow: false }), {
-      position: new THREE.Vector3(sx, 2.15, -0.05)
-    });
-  });
+  const platformNameMat = new THREE.MeshBasicMaterial({ map: platSignTex, color: 0xe5e8e1 });
+  for (const x of benchXs) {
+    for (const s of [-1, 1]) block(canopyGroup, zinc, x + s * 0.81, 2.575, -0.13, 0.052, 0.531, 0.048);
+    block(canopyGroup, zinc, x, 2.05, -0.13, 2.221, 0.732, 0.122, true);
+    block(canopyGroup, platformNameMat, x, 2.05, -0.13, 2.145, 0.666, 0.145);
+    lightPatch(canopyGroup, contactMat, x, 0.012, 0.45, 2.7, 1.21);
+  }
 
   // Platform Waiting Benches
-  [-6.2, 6.2].forEach((bx) => {
+  benchXs.forEach((bx) => {
     const pBench = new THREE.Group();
     pBench.position.set(bx, 0, 0.45);
     canopyGroup.add(pBench);
@@ -2865,8 +3134,10 @@
 
   // Sakura blossom material blends a distinct, layered snow cap onto the upper-canopy blossoms
   // while keeping the lower and inner blossoms soft sakura pink.
+  const blossomTint = { value: new THREE.Color(0xffffff) };
   const blossomClusterMat = new THREE.ShaderMaterial({
     uniforms: {
+      uBlossomTint: blossomTint,
       uSnowCover: globalUniforms.uSnowCover
     },
     side: THREE.DoubleSide,
@@ -2884,6 +3155,7 @@
     `,
     fragmentShader: `
       uniform float uSnowCover;
+      uniform vec3 uBlossomTint;
       varying vec3 vColor;
       varying vec3 vLocalPos;
       varying vec3 vBoughPos;
@@ -2900,7 +3172,7 @@
         float snowStrength = smoothstep(0.02, 0.78, uSnowCover);
         float snowMix = clamp(snowStrength * snowMask * 0.96, 0.0, 0.97);
         vec3 snowTone = mix(vec3(0.88, 0.94, 1.0), vec3(0.99, 0.996, 1.0), petalTopMask);
-        vec3 col = mix(vColor, snowTone, snowMix);
+        vec3 col = mix(vColor, snowTone, snowMix) * uBlossomTint;
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -2909,6 +3181,7 @@
   const singleBranchPetalGeo = createSakuraPetalGeometry();
   const singleBranchPetalMat = new THREE.ShaderMaterial({
     uniforms: {
+      uBlossomTint: blossomTint,
       uSnowCover: globalUniforms.uSnowCover
     },
     side: THREE.DoubleSide,
@@ -2923,6 +3196,7 @@
     `,
     fragmentShader: `
       uniform float uSnowCover;
+      uniform vec3 uBlossomTint;
       varying vec3 vBoughPos;
       varying vec3 vLocalPos;
       void main() {
@@ -2932,7 +3206,7 @@
         float snowStrength = smoothstep(0.02, 0.78, uSnowCover);
         float snowMix = clamp(snowStrength * heightMask * (0.72 + patchMask * 0.28), 0.0, 0.95);
         vec3 snowCol = mix(vec3(0.90, 0.95, 1.0), vec3(0.99, 0.996, 1.0), smoothstep(-0.04, 0.06, vLocalPos.y));
-        gl_FragColor = vec4(mix(basePink, snowCol, snowMix), 1.0);
+        gl_FragColor = vec4(mix(basePink, snowCol, snowMix) * uBlossomTint, 1.0);
       }
     `
   });
@@ -3954,7 +4228,7 @@
     const wheelGroups = [];
     [-0.44, 0.44].forEach((wz, wIdx) => {
       const wGroup = new THREE.Group();
-      wGroup.position.set(0, 0.27, wz);
+      wGroup.position.set(0, 0.282, wz);
       bike.add(wGroup);
       wheelGroups.push(wGroup);
 
@@ -3984,65 +4258,47 @@
       }
     });
 
-    addAnimeMesh(bike, new THREE.CylinderGeometry(0.022, 0.022, 0.66, 8), frameMat, {
-      position: new THREE.Vector3(0, 0.50, -0.35),
-      rotation: new THREE.Euler(-0.22, 0, 0),
-      outline: false
+    // Two connected triangles, rear stays and a swept fork.
+    const hub=[0,0.282,-0.44], bottom=[0,BIKE_CRANK_Y,BIKE_CRANK_Z];
+    const seat=[0,0.615,0.147], neck=[0,0.682,-0.321], rear=[0,0.282,0.44];
+    for (const [a,b] of [[hub,neck],[neck,bottom],[seat,bottom],[bottom,rear],[rear,seat],[neck,seat]]) {
+      strut(bike,frameMat,a,b,0.037);
+    }
+    for(const s of [-1,1]){
+      strut(bike,chromeMat,[s*0.028,0.28,0.44],[s*0.068,0.566,0.537],0.013);
+      strut(bike,chromeMat,[s*0.025,0.28,-0.44],[s*0.088,0.604,-0.56],0.013);
+      lightPatch(bike,contactMat,0,0.017,s*0.44,0.37,0.63);
+      tube(bike,chromeMat,0,0.282,s*0.44,0.034,0.115,'x');
+      strut(bike,chromeMat,[0,0.823,-0.286],[s*0.206,0.85,-0.248],0.025);
+      strut(bike,leatherMat,[s*0.206,0.85,-0.248],[s*0.219,0.85,-0.116],0.045);
+      strut(bike,chromeMat,[s*0.191,0.82,-0.226],[s*0.188,0.801,-0.123],0.013);
+    }
+    strut(bike,chromeMat,neck,[0,0.823,-0.286],0.029);
+    tube(bike,chromeMat,0.141,0.866,-0.255,0.029,0.046);
+    tube(bike,chromeMat,0,0.65,0.149,0.021,0.129);
+    addAnimeMesh(bike,new THREE.SphereGeometry(1,12,7),leatherMat,{
+      position:new THREE.Vector3(0,0.708,0.166),scale:new THREE.Vector3(0.095,0.039,0.131),outline:false
     });
-    addAnimeMesh(bike, new THREE.CylinderGeometry(0.024, 0.024, 0.62, 8), frameMat, {
-      position: new THREE.Vector3(0, 0.42, -0.06),
-      rotation: new THREE.Euler(0.95, 0, 0),
-      outline: false
-    });
-    addAnimeMesh(bike, new THREE.CylinderGeometry(0.022, 0.022, 0.46, 8), frameMat, {
-      position: new THREE.Vector3(0, 0.44, 0.145),
-      rotation: new THREE.Euler(-0.24, 0, 0),
-      outline: false
-    });
-    addAnimeMesh(bike, new THREE.BoxGeometry(0.04, 0.12, 0.44), frameMat, {
-      position: new THREE.Vector3(0.04, 0.27, 0.24),
-      outline: false
-    });
-    addAnimeMesh(bike, new THREE.BoxGeometry(0.15, 0.055, 0.21), leatherMat, {
-      position: new THREE.Vector3(0, 0.655, 0.16),
-      outline: false
-    });
-    // Snow puffs on bicycle saddle, front basket rim, and rear rack
-    addSnowAccent(
-      bike,
-      new THREE.BoxGeometry(0.14, 0.032, 0.19),
-      new THREE.Vector3(0, 0.692, 0.16)
-    );
-    addSnowAccent(
-      bike,
-      new THREE.BoxGeometry(0.26, 0.035, 0.22),
-      new THREE.Vector3(0, 0.795, -0.48)
-    );
-    addSnowAccent(
-      bike,
-      new THREE.BoxGeometry(0.15, 0.028, 0.38),
-      new THREE.Vector3(0, 0.582, 0.44)
-    );
-    // Handlebars & Grips
-    addAnimeMesh(bike, new THREE.CylinderGeometry(0.018, 0.018, 0.48, 8), chromeMat, {
-      position: new THREE.Vector3(0, 0.82, -0.28),
-      rotation: new THREE.Euler(0, 0, Math.PI / 2),
-      outline: false
-    });
-    addSnowAccent(
-      bike,
-      new THREE.BoxGeometry(0.44, 0.026, 0.04),
-      new THREE.Vector3(0, 0.842, -0.28)
-    );
-    // Wire Front Basket
-    addAnimeMesh(bike, new THREE.BoxGeometry(0.28, 0.22, 0.24), makeToonMat(0x546e7a), {
-      position: new THREE.Vector3(0, 0.68, -0.48)
-    });
-    if (hasBag) {
-      addAnimeMesh(bike, new THREE.BoxGeometry(0.22, 0.18, 0.16), makeToonMat(0x8d6e63), {
-        position: new THREE.Vector3(0, 0.74, -0.48),
-        outline: false
-      });
+    block(bike,leatherMat,0,0.707,0.065,0.077,0.039,0.13);
+    block(bike,makeToonMat(0xd42b2f),0,0.537,0.65,0.074,0.045,0.021);
+    // Open wire basket. The upper rim flares out from its base.
+    const basket=frameAt(bike,0,0.599,-0.499);
+    block(basket,zinc,0,0,0,0.246,0.016,0.2);
+    for(const side of [-1,1]){
+      for(let j=0;j<3;j++){
+        const u=j/2,w=0.123+0.041*u,d=0.1+0.032*u;
+        block(basket,zinc,0,0.21*u,side*d,2*w,0.014,0.012);
+        block(basket,zinc,side*w,0.21*u,0,0.012,0.014,2*d);
+      }
+      for(let j=-3;j<=3;j++){
+        strut(basket,zinc,[j*0.04,0,side*0.1],[j*0.054,0.21,side*0.132],0.009);
+        strut(basket,zinc,[side*0.123,0,j*0.033],[side*0.164,0.21,j*0.043],0.009);
+      }
+    }
+    if(hasBag){
+      block(basket,trim,0,0.118,0,0.202,0.215,0.136);
+      const handle=new THREE.Mesh(new THREE.TorusGeometry(0.06,0.009,6,12,Math.PI),leatherMat);
+      handle.position.y=0.223;basket.add(handle);
     }
 
     // Crank set + chainring + pedals
@@ -4272,41 +4528,66 @@
   bikeShedGroup.position.set(-13.8, 0.38, 2.4);
   dioramaGroup.add(bikeShedGroup);
 
-  [-2.1, 2.1].forEach((px) => {
-    [-1.1, 1.1].forEach((pz) => {
-      addAnimeMesh(bikeShedGroup, new THREE.CylinderGeometry(0.06, 0.06, 2.15, 8), steelPillarMat, {
-        position: new THREE.Vector3(px, 1.075, pz)
-      });
-      addSnowAccent(
-        bikeShedGroup,
-        new THREE.CylinderGeometry(0.09, 0.13, 0.08, 8),
-        new THREE.Vector3(px, 0.04, pz)
-      );
-    });
+  // Translucent barrel roof. The purlins, posts and weather skin all use
+  // the same arc samples so there are no floating joints at the ends.
+  const roofBlue = new THREE.MeshPhongMaterial({
+    color:0x78bbce, opacity:0.42, transparent:true, shininess:48,
+    specular:0xbedbe7, side:THREE.DoubleSide, depthWrite:false
   });
-  addAnimeMesh(bikeShedGroup, new THREE.BoxGeometry(4.8, 0.10, 2.8), makeToonMat(0x81d4fa, { transparent: true, opacity: 0.72 }), {
-    position: new THREE.Vector3(0, 2.18, 0),
-    rotation: new THREE.Euler(0.12, 0, 0)
+  const arcY=z=>2.47-0.178*z*z;
+  const archXS=[-2.29,-1.2,0,1.2,2.29];
+  for(let i=0;i<8;i++) {
+    const a=-1.48+i*0.37,b=a+0.37;
+    const rise=arcY(b)-arcY(a),span=Math.hypot(0.37,rise);
+    const sheet=frameAt(bikeShedGroup,0,(arcY(b)+arcY(a))/2,(a+b)/2);
+    sheet.rotation.x=-Math.atan2(rise,0.37);
+    const pane=new THREE.Mesh(new THREE.PlaneGeometry(4.84,span),roofBlue);
+    pane.rotation.x=-Math.PI/2;pane.renderOrder=2;sheet.add(pane);
+    roofSurfaces.push({panel:sheet,width:4.84,length:span,snow:0.041,wet:0.017});
+    for(const x of archXS){
+      block(sheet,zinc,x,-0.028,0,0.077,0.101,span+0.018);
+      block(sheet,enamel,x,0.028,0,0.081,0.025,span+0.006);
+    }
+  }
+  for(const z of [-1.48,-0.74,0,0.74,1.48]){
+    block(bikeShedGroup,zinc,0,arcY(z)-0.061,z,4.88,0.104,0.08);
+    if(Math.abs(z)>1.4) tube(bikeShedGroup,enamel,0,arcY(z)-0.004,z,0.055,4.9,'x');
+  }
+  for(const s of [-1,1]) {
+    const x=2.29*s;
+    for(const z of [-1.11,1.11]){
+      const h=arcY(z)-0.061;
+      tube(bikeShedGroup,zinc,x,h/2,z,0.061,h);
+      block(bikeShedGroup,stone,x,0.103,z,0.246,0.206,0.246,true);
+      tube(bikeShedGroup,enamel,x,0.312,z,0.075,0.25);
+      strut(bikeShedGroup,enamel,[x,h-0.44,z],[x,2.3,z*0.54],0.066);
+      strut(bikeShedGroup,zinc,[x,h-0.45,z],[x-s*0.46,h-0.048,z],0.061);
+      tube(bikeShedGroup,zinc,x+0.093*s,0.889,z,0.035,1.758);
+      strut(bikeShedGroup,zinc,[x+0.093*s,1.76,z],[x+0.093*s,2.042,z*4/3],0.059);
+      lightPatch(bikeShedGroup,contactMat,x,0.014,z,0.64,0.64);
+    }
+    block(bikeShedGroup,zinc,0,2.092,s*1.11,4.64,0.097,0.095);
+    block(bikeShedGroup,lampMilk,s*1.04,2.29,0,1.46,0.062,0.108);
+    block(bikeShedGroup,zinc,s*1.04,2.35,0,1.56,0.084,0.15);
+    lightPatch(bikeShedGroup,poolMat,s*1.06,0.015,0,2.8,2.69);
+  }
+  const parkingSign = createCanvasTexture(512,128,(ctx,w,h)=>{
+    ctx.fillStyle='#215a60';ctx.fillRect(0,0,w,h);
+    ctx.fillStyle='#fffcdd';ctx.textAlign='center';ctx.font='bold 69px sans-serif';
+    ctx.fillText('P　駐輪場',w/2,88);
+    ctx.fillStyle='#f8ba72';ctx.fillRect(0,h-10,w,10);
   });
-  // Thick snow blanket and front/rear eave snow drifts on the bicycle shed roof
-  addSnowAccent(
-    bikeShedGroup,
-    new THREE.BoxGeometry(4.86, 0.075, 2.86),
-    new THREE.Vector3(0, 2.26, 0),
-    new THREE.Euler(0.12, 0, 0)
-  );
-  addSnowAccent(
-    bikeShedGroup,
-    new THREE.BoxGeometry(4.92, 0.09, 0.22),
-    new THREE.Vector3(0, 2.10, 1.38),
-    new THREE.Euler(0.12, 0, 0)
-  );
-  addSnowAccent(
-    bikeShedGroup,
-    new THREE.BoxGeometry(4.92, 0.08, 0.20),
-    new THREE.Vector3(0, 2.42, -1.36),
-    new THREE.Euler(0.12, 0, 0)
-  );
+  block(bikeShedGroup,new THREE.MeshBasicMaterial({map:parkingSign}),0,1.924,1.493,1.53,0.383,0.068,true);
+  block(bikeShedGroup,zinc,0,0.055,-0.424,4.12,0.088,0.084);
+  for(let i=0;i<5;i++) {
+    const x=-1.6+i*0.8;
+    for(const side of [-1,1]){
+      const u=x+side*0.092;
+      strut(bikeShedGroup,enamel,[u,0.05,-0.19],[u,0.339,-0.56],0.032);
+      tube(bikeShedGroup,zinc,u,0.188,-0.56,0.017,0.309);
+    }
+    tube(bikeShedGroup,enamel,x,0.338,-0.56,0.018,0.201,'x');
+  }
 
   const bikeColors = [0x26a69a, 0xef5350, 0xffca28, 0x42a5f5, 0xab47bc];
   for (let b = 0; b < 5; b++) {
@@ -4318,6 +4599,22 @@
   const crossingX = 14.0;
   const crossingPadMat = makeToonMat(0x454c54, { boostHSL: false });
   const crossingEdgeYellowMat = makeToonMat(0xfdd835);
+  const rampRun=1.38;
+  const roadHeight=z=>0.25+0.29*THREE.MathUtils.clamp((1.58+rampRun-Math.abs(z-trackCenterZ))/rampRun,0,1);
+  for(const side of [-1,1]){
+    const ramp=block(dioramaGroup,crossingPadMat,crossingX,0.335,trackCenterZ+side*(1.58+rampRun/2),
+      4.6,0.12,Math.hypot(rampRun,0.29));
+    ramp.rotation.x=side*Math.atan2(0.29,rampRun);
+  }
+  function driveCrossing(vehicle,x,z,dir) {
+    const group=vehicle.group;
+    const axle=0.78*group.scale.x;
+    const front=roadHeight(z-dir*axle),rear=roadHeight(z+dir*axle);
+    const pitch=Math.atan2(front-rear,2*axle);
+    group.position.set(x,(front+rear)*0.5,z);
+    group.rotation.set(pitch,dir===1?0:Math.PI,0,'YXZ');
+    for(const wheel of vehicle.wheels)wheel.rotation.x=dir*z/(0.24*group.scale.x);
+  }
   addAnimeMesh(dioramaGroup, new THREE.BoxGeometry(4.6, 0.12, 0.88), crossingPadMat, {
     position: new THREE.Vector3(crossingX, 0.49, trackCenterZ)
   });
@@ -4488,6 +4785,21 @@
     blending: THREE.AdditiveBlending,
     depthWrite: false
   });
+  const stationGlow = new THREE.SpriteMaterial({
+    map: lampGlowTex, color: 0xffa53c, transparent: true, depthWrite: false,
+    opacity: 0, blending: THREE.AdditiveBlending
+  });
+  function fixtureGlow(parent, x, y, z, width, height) {
+    const glow = new THREE.Sprite(stationGlow);
+    glow.position.set(x, y, z);
+    glow.scale.set(width, height, 1);
+    glow.renderOrder = 5;
+    parent.add(glow);
+  }
+  for (const s of [-1, 1]) fixtureGlow(stationGroup, gableX + s * 1.52, 2.75, 4.065, 1.32, 1.45);
+  for (let i = 1; i < postXs.length; i++) {
+    fixtureGlow(canopyGroup, (postXs[i - 1] + postXs[i]) / 2, 2.59, -0.78, 2.26, 0.72);
+  }
   const streetLampLights = [];
 
   function createStreetLamp(x, y, z) {
@@ -5010,50 +5322,77 @@
       wGroup.position.set(wx, wy, wz);
       vGroup.add(wGroup);
 
-      addAnimeMesh(wGroup, new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.16, 14), trimMat, {
-        rotation: new THREE.Euler(0, 0, Math.PI / 2),
-        outline: false
-      });
-      addAnimeMesh(wGroup, new THREE.CylinderGeometry(wheelRadius * 0.62, wheelRadius * 0.62, 0.17, 10), chromeMat, {
-        rotation: new THREE.Euler(0, 0, Math.PI / 2),
-        outline: false
-      });
-      addAnimeMesh(wGroup, new THREE.BoxGeometry(0.18, wheelRadius * 1.1, 0.04), trimMat, {
-        outline: false
-      });
+      tube(wGroup,trimMat,0,0,0,wheelRadius,0.16,'x',22);
+      tube(wGroup,chromeMat,0,0,0,0.159,0.171,'x',18);
+      tube(wGroup,trimMat,0,0,0,0.123,0.176,'x',16);
+      tube(wGroup,chromeMat,0,0,0,0.046,0.19,'x',10);
+      for(let n=0;n<3;n++) {
+        block(wGroup,chromeMat,Math.sign(wx)*0.091,0,0,0.013,0.276,0.03).rotation.x=n*Math.PI/3;
+      }
       wheels.push(wGroup);
     });
 
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(1.42, 0.14, 2.58), trimMat, {
-      position: new THREE.Vector3(0, 0.28, 0)
-    });
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(1.48, 0.14, 0.12), chromeMat, {
-      position: new THREE.Vector3(0, 0.29, -1.30),
-      outline: false
-    });
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(1.48, 0.14, 0.12), chromeMat, {
-      position: new THREE.Vector3(0, 0.29, 1.30),
-      outline: false
-    });
-
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(1.40, 0.42, 0.78), bodyMat, {
-      position: new THREE.Vector3(0, 0.52, -0.92)
-    });
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(1.40, 0.42, 0.68), bodyMat, {
-      position: new THREE.Vector3(0, 0.52, 0.96)
-    });
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(0.08, 0.42, 1.18), bodyMat, {
-      position: new THREE.Vector3(0.66, 0.52, 0.02)
-    });
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(0.08, 0.42, 0.58), bodyMat, {
-      position: new THREE.Vector3(-0.66, 0.52, -0.28)
-    });
+    // Rounded stamped panels, with the wheel wells cut out of the side skin.
+    function panel(parent,material,x,y,z,width,height,length,radius) {
+      const w=width/2,d=length/2,r=radius;
+      const plan=new THREE.Shape();
+      plan.moveTo(-w+r,-d);plan.lineTo(w-r,-d);
+      plan.quadraticCurveTo(w,-d,w,-d+r);plan.lineTo(w,d-r);
+      plan.quadraticCurveTo(w,d,w-r,d);plan.lineTo(-w+r,d);
+      plan.quadraticCurveTo(-w,d,-w,d-r);plan.lineTo(-w,-d+r);
+      plan.quadraticCurveTo(-w,-d,-w+r,-d);
+      const lip=Math.min(height/4,0.022);
+      const geo=new THREE.ExtrudeGeometry(plan,{depth:height-2*lip,bevelSegments:2,
+        bevelSize:lip,bevelThickness:lip,curveSegments:4});
+      // ExtrudeGeometry uses planar coordinates, so explicitly fit each original decal.
+      if(material.map) {
+        const {position,uv}=geo.attributes;
+        for(let i=0;i<position.count;i++)uv.setXY(i,0.5+position.getX(i)/width,0.5+position.getY(i)/length);
+      }
+      geo.rotateX(-Math.PI/2);
+      return addAnimeMesh(parent,geo,material,{position:new THREE.Vector3(x,y-height/2+lip,z),outline:false});
+    }
+    panel(vGroup,trimMat,0,0.316,0,1.106,0.165,2.594,0.135);
+    panel(vGroup,bodyMat,0,0.612,-0.612,1.356,0.232,1.273,0.115);
+    panel(vGroup,bodyMat,0,0.612,0.884,1.356,0.232,0.757,0.111);
+    for(const s of [-1,1]){
+      panel(vGroup,bodyMat,0,0.44,s*1.168,1.32,0.25,0.229,0.099);
+      panel(vGroup,chromeMat,0,0.314,s*1.259,1.38,0.109,0.132,0.059);
+      panel(vGroup,trimMat,0,0.236,s*1.23,1.32,0.052,0.142,0.05);
+      block(vGroup,trimMat,s*0.651,0.259,0,0.104,0.068,0.99);
+      const cheek=new THREE.Shape();
+      cheek.moveTo(-1.185,0.258);cheek.lineTo(-1.06,0.258);
+      cheek.absarc(-0.78,0.248,0.28,Math.PI,0,true);
+      if (s<0) {
+        cheek.lineTo(0.018,0.248);cheek.lineTo(0.018,0.713);
+        cheek.lineTo(0.495,0.713);cheek.lineTo(0.495,0.248);
+      }
+      cheek.lineTo(0.5,0.248);
+      cheek.absarc(0.78,0.248,0.28,Math.PI,0,true);
+      cheek.lineTo(1.185,0.258);cheek.lineTo(1.185,0.68);
+      cheek.lineTo(1.116,0.718);cheek.lineTo(-1.116,0.718);cheek.lineTo(-1.185,0.661);
+      cheek.closePath();
+      const skin=new THREE.ExtrudeGeometry(cheek,{depth:0.077,bevelThickness:0.007,bevelSize:0.007,
+        bevelSegments:1,curveSegments:12});
+      skin.rotateY(-Math.PI/2);
+      addAnimeMesh(vGroup,skin,bodyMat,{position:new THREE.Vector3(s*0.657+0.0385,0,0),outline:false});
+      for(const end of [-1,1]){
+        const rim=new THREE.Mesh(new THREE.TorusGeometry(0.282,0.022,6,20,Math.PI),trimMat);
+        rim.position.set(s*0.713,0.245,end*0.78);rim.rotation.y=Math.PI/2;vGroup.add(rim);
+        lightPatch(vGroup,contactMat,s*0.668,0.012,end*0.78,0.46,0.71);
+      }
+      block(vGroup,chromeMat,s*0.711,0.681,-0.095,0.023,0.032,0.137);
+      strut(vGroup,trimMat,[s*0.622,0.747,-0.441],[s*0.779,0.816,-0.492],0.035);
+      panel(vGroup,bodyMat,s*0.778,0.834,-0.492,0.152,0.085,0.123,0.052);
+      block(vGroup,chromeMat,s*0.778,0.834,-0.425,0.121,0.056,0.009);
+    }
+    lightPatch(vGroup,contactMat,0,0.009,0,2.23,3.71);
 
     const rearDoorPivot = new THREE.Group();
     rearDoorPivot.position.set(-0.66, 0.52, 0.02);
     vGroup.add(rearDoorPivot);
-    addAnimeMesh(rearDoorPivot, new THREE.BoxGeometry(0.08, 0.42, 0.58), bodyMat, {
-      position: new THREE.Vector3(0, 0, 0.29)
+    addAnimeMesh(rearDoorPivot, new THREE.BoxGeometry(0.08, 0.42, 0.485), bodyMat, {
+      position: new THREE.Vector3(0, 0, 0.2425)
     });
     const doorGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.36), animeGlassMat);
     doorGlass.rotation.y = Math.PI / 2;
@@ -5088,65 +5427,71 @@
     driverHair.position.set(0.32, 0.95, -0.02);
     vGroup.add(driverHair);
 
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(1.26, 0.08, 1.32), roofMat, {
-      position: new THREE.Vector3(0, 1.12, 0.04)
-    });
-    [[-0.58, -0.52], [0.58, -0.52], [-0.58, 0.02], [0.58, 0.02], [-0.58, 0.62], [0.58, 0.62]].forEach(([px, pz]) => {
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.06, 0.42, 0.06), roofMat, {
-        position: new THREE.Vector3(px, 0.90, pz),
-        outline: false
-      });
-    });
-
-    const frontWindshield = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 0.42), animeGlassMat);
-    frontWindshield.position.set(0, 0.90, -0.58);
-    frontWindshield.rotation.x = -0.28;
-    frontWindshield.renderOrder = 3;
-    vGroup.add(frontWindshield);
-
-    const rearWindshield = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 0.40), animeGlassMat);
-    rearWindshield.position.set(0, 0.90, 0.66);
-    rearWindshield.rotation.x = 0.24;
-    rearWindshield.renderOrder = 3;
-    vGroup.add(rearWindshield);
-
-    const rightGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 0.36), animeGlassMat);
-    rightGlass.rotation.y = Math.PI / 2;
-    rightGlass.position.set(0.64, 0.90, 0.04);
-    rightGlass.renderOrder = 3;
-    vGroup.add(rightGlass);
-
-    const leftFrontGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.52, 0.36), animeGlassMat);
-    leftFrontGlass.rotation.y = Math.PI / 2;
-    leftFrontGlass.position.set(-0.64, 0.90, -0.25);
-    leftFrontGlass.renderOrder = 3;
-    vGroup.add(leftFrontGlass);
+    const cabinLength=opts.isKei?1.28:1.155;
+    const frontTop=0.048-cabinLength/2, rearTop=0.048+cabinLength/2;
+    panel(vGroup,roofMat,0,1.116,0.048,1.193,0.096,cabinLength,0.142);
+    const autoGlass=new THREE.MeshPhongMaterial({color:0x548397,specular:0x90cad8,shininess:45,
+      transparent:true,opacity:0.56,depthWrite:false,side:THREE.DoubleSide});
+    function windscreen(bottom,top) {
+      const span=Math.hypot(0.378,top-bottom);
+      const glass=new THREE.Mesh(new THREE.PlaneGeometry(1.202,span),autoGlass);
+      glass.position.set(0,0.914,(top+bottom)/2);
+      glass.rotation.x=Math.atan2(top-bottom,0.378);
+      glass.renderOrder=3;vGroup.add(glass);
+      for(const s of [-1,1]) {
+        strut(vGroup,roofMat,[0.616*s,0.724,bottom],[0.572*s,1.104,top],0.069);
+      }
+      block(vGroup,trimMat,0,0.736,bottom,1.205,0.021,0.042);
+    }
+    windscreen(-0.789,frontTop);
+    windscreen(0.822,rearTop);
+    // Side glazing follows the leaning pillars and the rear left pane moves with the door.
+    const sideShape=new THREE.Shape();
+    sideShape.moveTo(-0.79,0.73);sideShape.lineTo(frontTop,1.097);
+    sideShape.lineTo(0.012,1.097);sideShape.lineTo(0.012,0.73);sideShape.closePath();
+    const frontPane=new THREE.ShapeGeometry(sideShape);
+    frontPane.rotateY(-Math.PI/2);
+    const quarter=new THREE.Shape();
+    quarter.moveTo(0.55,0.73);quarter.lineTo(0.55,1.09);
+    quarter.lineTo(rearTop,1.09);quarter.lineTo(0.82,0.73);quarter.closePath();
+    const quarterPane=new THREE.ShapeGeometry(quarter);
+    quarterPane.rotateY(-Math.PI/2);
+    for(const s of [-1,1]){
+      for(const geo of [frontPane,quarterPane]){
+        const windowMesh=new THREE.Mesh(geo,autoGlass);
+        windowMesh.position.x=s*0.606;windowMesh.renderOrder=3;vGroup.add(windowMesh);
+      }
+      block(vGroup,trimMat,s*0.613,0.917,0.013,0.058,0.381,0.058);
+      block(vGroup,roofMat,s*0.608,0.917,0.554,0.056,0.38,0.055);
+      block(vGroup,trimMat,s*0.638,0.735,-0.385,0.056,0.029,0.79);
+    }
+    const fixedPane=new THREE.Mesh(new THREE.PlaneGeometry(0.541,0.36),autoGlass);
+    fixedPane.rotation.y=Math.PI/2;fixedPane.position.set(0.612,0.91,0.283);
+    fixedPane.renderOrder=3;vGroup.add(fixedPane);
+    doorGlass.material=autoGlass;
+    doorGlass.position.set(0.048,0.394,0.265);
+    block(rearDoorPivot,trimMat,0.047,0.221,0.28,0.052,0.036,0.556);
+    block(rearDoorPivot,roofMat,0.048,0.564,0.273,0.049,0.035,0.536);
+    block(rearDoorPivot,chromeMat,-0.063,0.142,0.398,0.025,0.03,0.112);
 
     // Itasha Anime Wrap Decals on Hood, Roof & Side Panels + GT Wing Spoiler
     if (itashaWrap) {
       // Hood Itasha wrap panel
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(1.26, 0.015, 0.64), itashaWrap.hoodMat, {
-        position: new THREE.Vector3(0, 0.735, -0.92),
-        outline: false
-      });
-      // Roof Itasha graphic panel
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(1.16, 0.015, 1.18), itashaWrap.hoodMat, {
-        position: new THREE.Vector3(0, 1.168, 0.04),
-        outline: false
-      });
+      panel(vGroup,itashaWrap.hoodMat,0,0.733,-1.018,1.18,0.009,0.439,0.069);
+      panel(vGroup,itashaWrap.hoodMat,0,1.168,0.048,1.078,0.01,cabinLength-0.127,0.094);
       // Right-side full Itasha door wrap
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.016, 0.39, 1.88), itashaWrap.sideMat, {
+      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.016, 0.356, 0.956), itashaWrap.sideMat, {
         position: new THREE.Vector3(0.71, 0.52, 0.0),
         outline: false
       });
       // Left-side front door Itasha wrap
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.016, 0.39, 0.95), itashaWrap.sideMat, {
-        position: new THREE.Vector3(-0.71, 0.52, -0.48),
+      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.016, 0.356, 0.474), itashaWrap.sideMat, {
+        position: new THREE.Vector3(-0.71, 0.52, -0.234),
         outline: false
       });
       // Left-side rear swinging door Itasha wrap
-      addAnimeMesh(rearDoorPivot, new THREE.BoxGeometry(0.016, 0.39, 0.56), itashaWrap.sideMat, {
-        position: new THREE.Vector3(-0.045, 0, 0.29),
+      addAnimeMesh(rearDoorPivot, new THREE.BoxGeometry(0.016, 0.356, 0.47), itashaWrap.sideMat, {
+        position: new THREE.Vector3(-0.045, 0, 0.237),
         outline: false
       });
 
@@ -5165,48 +5510,41 @@
       }
     }
 
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(0.68, 0.20, 0.05), chromeMat, {
-      position: new THREE.Vector3(0, 0.48, -1.31),
-      outline: false
+    block(vGroup,trimMat,0,0.485,-1.31,0.68,0.209,0.035);
+    for(let i=0;i<4;i++)block(vGroup,chromeMat,0,0.423+0.042*i,-1.33,0.636,0.011,0.023);
+    const tail=makeToonMat(0xb71f36,{emissive:0xef1631,emissiveIntensity:0.57,cloudShadow:false});
+    for(const side of [-1,1]){
+      panel(vGroup,trimMat,side*0.486,0.531,-1.289,0.295,0.18,0.088,0.041);
+      for(const dx of [-0.056,0.056]){
+        tube(vGroup,chromeMat,side*0.482+dx,0.541,-1.348,0.06,0.055,'z',14);
+        tube(vGroup,lampMilk,side*0.482+dx,0.541,-1.379,0.048,0.013,'z',14);
+      }
+      block(vGroup,ticketRim,side*0.606,0.462,-1.337,0.081,0.028,0.027);
+      panel(vGroup,tail,side*0.495,0.534,1.286,0.298,0.136,0.076,0.031);
+      block(vGroup,chromeMat,side*0.438,0.517,1.337,0.138,0.025,0.014);
+    }
+    const plateTex=createCanvasTexture(256,96,(ctx,w,h)=>{
+      ctx.fillStyle=opts.isKei?'#ffd866':'#fffcef';ctx.fillRect(0,0,w,h);
+      ctx.fillStyle='#1d4c3d';ctx.textAlign='center';ctx.font='bold 64px monospace';
+      ctx.fillText(opts.isTaxi?'39-01':opts.isKei?'87-05':'03-12',w/2,73);
     });
-    [-0.48, 0.48].forEach((lx) => {
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.24, 0.15, 0.05), makeToonMat(0xfffde7, {
-        emissive: 0xffe082,
-        emissiveIntensity: 0.85,
-        cloudShadow: false
-      }), {
-        position: new THREE.Vector3(lx, 0.50, -1.31),
-        outline: false
-      });
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.24, 0.14, 0.05), makeToonMat(0xff1744, {
-        emissive: 0xff1744,
-        emissiveIntensity: 0.75,
-        cloudShadow: false
-      }), {
-        position: new THREE.Vector3(lx, 0.52, 1.31),
-        outline: false
-      });
-    });
-    addAnimeMesh(vGroup, new THREE.BoxGeometry(0.32, 0.15, 0.04), makeToonMat(opts.isKei ? 0xfff3b0 : 0xffffff, { boostHSL: false }), {
-      position: new THREE.Vector3(0, 0.32, -1.33),
-      outline: false
-    });
+    const plateMat=makeToonMat(0xffffff,{map:plateTex});
+    for(const dir of [-1,1])block(vGroup,plateMat,0,0.322,dir*1.348,0.335,0.136,0.019);
 
     if (opts.isTaxi) {
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(0.42, 0.16, 0.18), makeToonMat(0xffe8c2, {
-        emissive: 0xffc896,
-        emissiveIntensity: 0.65,
-        cloudShadow: false
-      }), {
-        position: new THREE.Vector3(0, 1.22, -0.05)
+
+      const taxiTex=createCanvasTexture(256,96,(ctx,w,h)=>{
+        ctx.fillStyle='#ffda74';ctx.fillRect(0,0,w,h);
+        ctx.fillStyle='#264040';ctx.font='bold 72px sans-serif';ctx.textAlign='center';ctx.fillText('TAXI',w/2,75);
       });
-      addAnimeMesh(vGroup, new THREE.BoxGeometry(1.43, 0.06, 2.52), makeToonMat(0xa8e4d2, { boostHSL: false }), {
-        position: new THREE.Vector3(0, 0.48, 0),
-        outline: false
-      });
+      block(vGroup,new THREE.MeshBasicMaterial({map:taxiTex}),0,1.222,-0.05,0.432,0.151,0.183);
+      block(vGroup,trimMat,0,1.177,-0.05,0.466,0.027,0.222);
     }
 
     if (opts.scale) vGroup.scale.setScalar(opts.scale);
+    // The door and each wheel retain separate transforms when the body is merged.
+    batchStaticDioramaMeshes(vGroup,[rearDoorPivot,...wheels]);
+    for(const wheel of wheels)batchStaticDioramaMeshes(wheel);
     return { group: vGroup, wheels, rearDoorPivot, itashaWrap };
   }
 
@@ -5431,7 +5769,7 @@
     const pGroup = new THREE.Group();
     const charType = opts.characterType || 'miku';
     const clipPlanes = opts.clippingPlanes || trainClipPlanes;
-    const atlasEntry = loadCodexPetAtlas(charType);
+    const atlasEntry = opts.atlas || loadCodexPetAtlas(charType);
 
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x1e272e,
@@ -5504,8 +5842,7 @@
 
           float fade = 1.0;
           if (uIsTrainClipped > 0.5) {
-            float edgeFade = smoothstep(18.9, 13.8, abs(vWorldPos.x));
-            fade = uTrainOpacity * edgeFade;
+            fade = abs(vWorldPos.x) <= 18.95 ? uTrainOpacity : 0.0;
           }
           float alpha = texCol.a * fade;
           if (alpha < 0.14) discard;
@@ -5601,7 +5938,7 @@
       legR: dummyNode,
       headGroup: dummyNode
     };
-    chibiDynamicActors.push(actor);
+    if (!opts.manual) chibiDynamicActors.push(actor);
     return actor;
   }
 
@@ -5686,7 +6023,7 @@
         }
         fps = 9.5;
         const walkStride = Math.sin(time * 15.0 + actor.phase * 3.0);
-        actor.billboardMesh.position.y = actor.spriteH * (0.5 - entry.bottomPadRatio) + Math.abs(walkStride) * 0.042;
+        actor.billboardMesh.position.y = actor.billboardMesh.scale.y * (actor.spriteH * (0.5 - entry.bottomPadRatio) + Math.abs(walkStride) * 0.042);
         rollZ = walkStride * 0.045;
       } else if (actor.animMode === 'sit') {
         targetRow = 0;
@@ -5753,8 +6090,9 @@
     person.walkSpeed = 0;
     person.animMode = 'sit';
     resetPersonSpriteCrop(person);
-    person.billboardMesh.position.set(0, person.spriteH * (0.44 - person.atlasEntry.bottomPadRatio), 0);
-    person.billboardMesh.scale.set(insideTrain ? 1 : 0.82, insideTrain ? 1 : 0.56, 1);
+    const seatOffset = (insideTrain ? 0.44 : 0.5) - person.atlasEntry.bottomPadRatio;
+    person.billboardMesh.scale.set(insideTrain ? 1 : 0.62, insideTrain ? 1 : 0.56, 1);
+    person.billboardMesh.position.set(0, person.spriteH * person.billboardMesh.scale.y * seatOffset, 0);
     person.contactShadow.visible = false;
     person.spriteUniforms.uIsTrainClipped.value = insideTrain ? 1.0 : 0.0;
   }
@@ -5762,8 +6100,8 @@
   function setPersonVehicleApproachPose(person, walkSpeed, time, phase, compression) {
     setPersonWalkPose(person, walkSpeed, time, phase);
     const c = THREE.MathUtils.clamp(compression, 0, 1);
-    const sx = THREE.MathUtils.lerp(1, 0.82, c);
-    const sy = THREE.MathUtils.lerp(1, 0.60, c);
+    const sx = THREE.MathUtils.lerp(1, 0.62, c);
+    const sy = THREE.MathUtils.lerp(1, 0.56, c);
     person.billboardMesh.scale.set(sx, sy, 1);
     person.billboardMesh.position.set(0, person.spriteH * sy * (0.5 - person.atlasEntry.bottomPadRatio), 0);
   }
@@ -5928,9 +6266,104 @@
     characterType: 'linnea'
   });
   const TAXI_DOOR_PORTAL_LOCAL = { x: -0.68, y: 0.14, z: 0.31 };
-  const TAXI_REAR_SEAT_LOCAL = { x: -0.18, y: 0.34, z: 0.46 };
+  const TAXI_REAR_SEAT_LOCAL = { x: -0.18, y: 0.34, z: 0.34 };
 
   const trainSlidingDoors = [];
+  // End of the single-track cutting. Portal local X runs across the track,
+  // positive Z looks east. The opening clears the 5.005-high collector shoe.
+  const tunnelMouthX = -16.97;
+  const tunnelRadius = 1.64;
+  const tunnelSpring = 4.04;
+  function buildWestPortal() {
+    const face = frameAt(dioramaGroup, tunnelMouthX, 0, trackCenterZ, Math.PI / 2);
+    const depth = HALF_BASE + tunnelMouthX;
+    const lining = makeToonMat(0x373d42, { boostHSL: false });
+    const ashlar = [0x766f65, 0x89847a, 0x948b79, 0x817969].map(c => makeToonMat(c, { boostHSL: false }));
+    const coping = makeToonMat(0xbaa88b, { boostHSL: false });
+    const black = new THREE.MeshBasicMaterial({color: 0x010205});
+    const outer = 2.09;
+    const r = tunnelRadius, h = tunnelSpring;
+    block(face, black, 0, 3.14, -depth + 0.013, 2 * outer, 5.91, 0.025);
+    const vault = new THREE.Shape();
+    vault.moveTo(-outer, 0.2);
+    vault.lineTo(-r, 0.2); vault.lineTo(-r, h);
+    vault.absarc(0, h, r, Math.PI, 0, true);
+    vault.lineTo(r, 0.2); vault.lineTo(outer, 0.2);
+    vault.lineTo(outer, 6.12); vault.lineTo(-outer, 6.12);
+    vault.closePath();
+    addAnimeMesh(face, new THREE.ExtrudeGeometry(vault, {
+      depth, bevelEnabled:false, curveSegments:24
+    }), lining, {position:new THREE.Vector3(0,0,-depth), outline:false});
+    for (let i = 0; i < 19; i++) {
+      const a = i * Math.PI / 19 + 0.005, b = (i + 1) * Math.PI / 19 - 0.005;
+      const shape = new THREE.Shape();
+      shape.absarc(0, 0, r, a, b, false);
+      shape.absarc(0, 0, i === 9 ? 2.08 : 1.99, b, a, true);
+      shape.closePath();
+      addAnimeMesh(face, new THREE.ExtrudeGeometry(shape, {depth: i === 9 ? 0.175 : 0.112, bevelEnabled:false, curveSegments:12}),
+        i === 9 ? coping : ashlar[i % 4], {position:new THREE.Vector3(0,h,0),outline:false});
+    }
+    for (const side of [-1,1]) {
+      for (let i = 0; i < 15; i++) {
+        if (i<10) block(face, ashlar[(i+1)%4], side * 1.862, 0.44 + i * 0.377, 0.05, 0.435, 0.357, 0.12);
+        for (let j=0; j<3; j++) block(face, ashlar[(i+j)%4], side*outer, 0.44+i*0.377, -(j+0.5)*depth/3, 0.062, 0.353, depth/3-0.015);
+      }
+      block(face, coping, side*1.88, h, 0.03, 0.536, 0.14, 0.293);
+      block(face, coping, side*1.9, 0.57, 0.022, 0.55, 0.66, 0.37);
+      for (let i=0;i<4;i++) block(face, i%2 ? ticketRim : gateBase, side*1.875, 1.16+0.155*i, 0.139, 0.15, 0.155, 0.038);
+      for (const z of [-0.58,-1.48]) block(face, lampMilk, side*1.608, 3.5, z, 0.05, 0.096, 0.281);
+      block(face, ashlar[1], side*1.875, 5.52, 0.022, 0.36, 1.11, 0.065);
+    }
+    block(face, coping, 0, 6.137, -depth/2, 4.32, 0.18, depth+0.21, true);
+    block(face, richSoilMat, 0, 6.269, -depth/2, 4.12, 0.11, depth-0.07);
+    const moss = [0x546e44,0x768938,0x668552].map(c => makeToonMat(c, {boostHSL:false}));
+    for(let i=0;i<15;i++) {
+      const x=(i%5-2)*0.79, z=-0.36-Math.floor(i/5)*0.64;
+      const size=0.26+0.11*Math.cos(i*3.7);
+      addAnimeMesh(face,new THREE.DodecahedronGeometry(1,0),moss[i%3],{
+        position:new THREE.Vector3(x,6.32,z),scale:new THREE.Vector3(0.57,size,0.45),outline:false
+      });
+      addSnowAccent(face,new THREE.DodecahedronGeometry(1,0),new THREE.Vector3(x,6.38+size*0.58,z),null,new THREE.Vector3(0.46,0.13,0.39));
+    }
+    addSnowAccent(face,new THREE.BoxGeometry(4.32,0.072,depth+0.22),new THREE.Vector3(0,6.254,-depth/2));
+    const name = createCanvasTexture(384,96,(ctx,w,h)=>{
+      ctx.fillStyle='#263f43';ctx.fillRect(0,0,w,h);
+      ctx.fillStyle='#f9dea0';ctx.textAlign='center';ctx.font='bold 62px serif';
+      ctx.fillText('桜坂隧道',w/2,71);
+    });
+    block(face,brass,0,5.976,0.196,1.39,0.39,0.07);
+    block(face,new THREE.MeshBasicMaterial({map:name}),0,5.976,0.24,1.30,0.32,0.025);
+    // Terminate the contact line below the crown, short of the arch stones.
+    createSpanWire(tunnelMouthX - 1.97,poleXCoords[0],5.02,trackCenterZ,0.019,true);
+  }
+  buildWestPortal();
+
+  // The same curve drives the train, the barrier release and the road traffic.
+  const trainStopX = -1.2;
+  const trainHalfLength = 4.85 + 4.6 + 0.12 + 0.17;
+  const offStageX = HALF_BASE + trainHalfLength + 0.32;
+  const leaveAt = 16.4, leaveDuration = 9.4, accelerationPower = 1.91;
+  const clearX = crossingX + 2.6 + trainHalfLength + 0.22;
+  const clearAt = leaveAt + leaveDuration *
+    Math.pow((clearX - trainStopX) / (offStageX - trainStopX), 1 / accelerationPower);
+  const liftDuration = 1.08;
+  const releaseAt = clearAt + liftDuration + 0.16;
+  function railState(t) {
+    let x = trainStopX, speed = 0;
+    if (t < 11.2) {
+      const u = 1 - THREE.MathUtils.clamp((t - 2.2) / 9, 0, 1);
+      x -= (offStageX + trainStopX) * Math.pow(u, 2.25);
+      if (t >= 2.2) speed = (offStageX + trainStopX) * 2.25 * Math.pow(u, 1.25) / 9;
+    } else if (t > leaveAt) {
+      const u = Math.min(1, (t - leaveAt) / leaveDuration);
+      x += (offStageX - trainStopX) * Math.pow(u, accelerationPower);
+      if (u < 1) speed = (offStageX - trainStopX) * accelerationPower *
+        Math.pow(u, accelerationPower - 1) / leaveDuration;
+    }
+    const barrier = smoothstep(2, 3.2, t) * (1 - smoothstep(clearAt, clearAt + liftDuration, t));
+    return { x, speed, barrier, visible: Math.abs(x) < HALF_BASE + trainHalfLength };
+  }
+
   const trainWheels = [];
   const trainCarBodies = [];
   const trainGroup = new THREE.Group();
@@ -6183,11 +6616,11 @@
       varying vec2 vUv;
       void main() {
         #include <clipping_planes_fragment>
-        float edgeFade = smoothstep(18.9, 13.8, abs(vWorldPos.x));
+
         float streak = smoothstep(0.42, 0.48, fract(vUv.x * 1.6 + vUv.y * 0.9 - vWorldPos.x * 0.08));
         vec3 skyRef = mix(vec3(0.75, 0.92, 1.0), vec3(1.0, 0.78, 0.88), sin(vWorldPos.x * 0.6) * 0.5 + 0.5);
         vec3 col = skyRef + vec3(streak * 0.28);
-        float alpha = (0.20 + streak * 0.14) * uTrainOpacity * edgeFade;
+        float alpha = (0.20 + streak * 0.14) * uTrainOpacity;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -6369,15 +6802,14 @@
       });
 
       [-3.1, 0.0, 3.1].forEach((doorX) => {
-        addAnimeMesh(bodyGroup, new THREE.BoxGeometry(0.025, 1.88, 0.055), trainBogieMat, {
-          position: new THREE.Vector3(doorX, 1.66, zSide * (halfW - 0.05)),
-          useTrainClip: true,
-          outline: false
-        });
+        // Tie the door seals to their sliding leaves, leaving the opening clear.
 
         [-1, 1].forEach((leafDir) => {
           const leafGroup = new THREE.Group();
           const baseLeafX = doorX + leafDir * 0.27;
+          addAnimeMesh(leafGroup,new THREE.BoxGeometry(0.021,1.88,0.055),trainBogieMat,{
+            position:new THREE.Vector3(-leafDir*0.26,1.66,0),useTrainClip:true,outline:false
+          });
           leafGroup.position.set(baseLeafX, 0, zSide * (halfW - 0.05));
           bodyGroup.add(leafGroup);
 
@@ -6516,6 +6948,188 @@
   birdWingR.position.set(0, 0.04, -0.10);
   birdGroup.add(birdWingR);
 
+  // Citlali by ZaytsevZY. The local atlas contains 8 columns x 11 rows.
+  // Use station time for both the rider and the ticket, even when seeking backwards.
+  const tapStart = 5.8;
+  const entryLaneX = stationGroup.position.x + gableX;
+  const entryReader = new THREE.Vector3(entryLaneX + 0.45, 1.65, -5.3 + 0.406);
+  function buildCommuter() {
+    const texture = new THREE.TextureLoader().load(citlaliAtlasURL, () => {
+      atlas.loaded = true;
+      if (typeof tour !== 'undefined') tour.dirty = true;
+    });
+    texture.encoding = THREE.sRGBEncoding;
+    const atlas = {texture, loaded:false, bottomPadRatio:19/208, subscribers:[]};
+    const actor = createChibiCharacter({characterType:'citlali', atlas, manual:true, scale:1});
+    const {group, billboardMesh:art, contactShadow:shadow, spriteUniforms:uv} = actor;
+    group.name = 'Citlali • ZaytsevZY';
+    actor.groundedFootsteps = false;
+    uv.uUvScale.value.set(1/8,1/11);
+    const frameCounts = [7,8,8,4,5,8,6,6,6,8,8];
+    const fx = frameAt(group,0,0,0);
+    const ice = (hex,opts={}) => new THREE.MeshBasicMaterial({
+      color:hex, clippingPlanes:trainClipPlanes, ...opts
+    });
+    function mesh(parent,geo,mat) {
+      const m = new THREE.Mesh(geo,mat);
+      parent.add(m);
+      return m;
+    }
+    // Two raised bands and a six-point silver seal on a floating transit pass.
+    const card = frameAt(fx,0,0,0);
+    mesh(card,new THREE.BoxGeometry(.185,.014,.121),ice(0x665dbd));
+    const snow = ice(0xeeffff), frost = ice(0x78edff);
+    for (const sign of [-1,1]) {
+      mesh(card,new THREE.BoxGeometry(.176,.002,.111),frost).position.y = sign*.008;
+      mesh(card,new THREE.BoxGeometry(.019,.002,.111),ice(0x9571dc)).position.set(-.059,sign*.01,0);
+      for(let i=0;i<3;i++){
+        const arm=mesh(card,new THREE.BoxGeometry(.083,.002,.01),snow);
+        arm.rotation.y=i*Math.PI/3;
+        arm.position.set(.017,sign*.01,0);
+      }
+    }
+    const halo = mesh(fx,new THREE.RingGeometry(.94,1,40),
+      ice(0xadffff,{transparent:true,side:THREE.DoubleSide,depthWrite:false}));
+    halo.rotation.x=-Math.PI/2;
+    const star = new THREE.Shape();
+    star.moveTo(0,1);
+    for(let i=1;i<=8;i++){
+      const r=i%2 ? .24 : 1;
+      star.lineTo(r*Math.sin(i*Math.PI/4),r*Math.cos(i*Math.PI/4));
+    }
+    const glintGeo=new THREE.ShapeGeometry(star);
+    const colors=[snow,frost,ice(0xdcbfff)];
+    const glints=Array.from({length:12},(_,i)=>mesh(fx,glintGeo,colors[i%3]));
+    const reader=new THREE.Vector3();
+    const clamp=THREE.MathUtils.clamp;
+    function pose(t,walk,reach,sit,yaw) {
+      const s=(a,b)=>smoothstep(a,b,t);
+      const atGate=s(5.95,6.6)*(1-s(8.02,8.65));
+      const pulse=clamp((t-tapStart)/.68,0,1);
+      const angle=Math.atan2(camera.position.x-group.position.x,camera.position.z-group.position.z);
+      const direction=Math.sin(angle-yaw);
+      const wave=Math.sin(t*4.6);
+      const reading=t>=14.78;
+      let row=direction>0?1:2, fps=9, stamp=t;
+      if (reading) { row=0; fps=5; stamp=t-14.78; }
+      else if(t>=5.23 && t<6.52) { row=6; fps=5; stamp=t-5.23; }
+      else if(t>=10.88 && t<12.27) {
+        // Follow the approaching train, glance up, then turn to the door.
+        row=t<11.6?10:9; fps=11; stamp=t-(row===10?10.88:11.6);
+      } else if(t>=14.25 || (t>=2.13 && t<2.66) || Math.abs(direction)<.24) {
+        row=5; fps=6;
+      }
+      const col=THREE.MathUtils.euclideanModulo(Math.floor(stamp*fps),frameCounts[row]);
+      uv.uUvOffset.value.set(col/8,1-(row+1)/11);
+      uv.uIsTrainClipped.value=t>13.6?1:0;
+      art.visible=atlas.loaded;
+      const side=row===1 || row===2;
+      const pad=reading?16:side?19:5;
+      const h=(side?1.21:reading?1.075:1.055)*(1-.17*atGate);
+      const hover=.245+.036*wave+.065*walk+.11*Math.sin(Math.PI*s(12.27,13.77));
+      // Rise before reaching the bench; the underside of Itzpapa rests on the seat.
+      const lift=THREE.MathUtils.lerp(hover,.32,sit)+.1*Math.sin(sit*Math.PI);
+      art.scale.set(h*192/208/(actor.spriteH*.82),h/actor.spriteH,1);
+      art.position.y=lift+h*(.5-pad/208);
+      art.rotation.set(0,angle,walk*.024*Math.sin(3.4*t));
+      shadow.visible=t<12.27;
+      shadow.scale.set(1.15-.25*atGate, .86,1);
+      shadow.material.opacity=.21-.038*wave;
+      reader.copy(entryReader).sub(group.position);
+      card.visible=reach>.001;
+      if(card.visible){
+        card.position.set(.07,.95,-.08).lerp(reader,reach);
+        card.position.y+=.205*Math.sin(reach*Math.PI);
+        card.rotation.set((1-reach)*1.23,.24+(1-reach)*1.32,0);
+        card.scale.setScalar(Math.min(1,reach*3));
+      }
+      halo.visible=pulse>0 && pulse<1;
+      halo.position.copy(reader);halo.position.y+=.023+.085*pulse;
+      halo.scale.setScalar(.105+.29*pulse);
+      halo.material.opacity=.94*(1-pulse);
+      for(let i=0;i<glints.length;i++){
+        const m=glints[i],a=i*2.4;
+        let size;
+        if(i<6){
+          const q=THREE.MathUtils.euclideanModulo(t*1.45+i/6,1);
+          const trail=q*.56, lateral=Math.cos(a)*(.2+.12*q);
+          m.position.set(Math.sin(yaw)*trail+Math.cos(yaw)*lateral,
+            lift-.04-.19*q, Math.cos(yaw)*trail-Math.sin(yaw)*lateral);
+          size=.044*Math.sin(q*Math.PI)*walk*(1-s(13.24,13.68));
+        } else {
+          const r=.105+pulse*(.26+.06*Math.sin(a));
+          m.position.copy(reader);
+          m.position.x+=r*Math.cos(a);m.position.z+=r*Math.sin(a);
+          m.position.y+=pulse*.11+Math.sin(pulse*Math.PI)*(.23+.1*Math.cos(a));
+          size=.066*Math.sin(Math.PI*pulse);
+        }
+        m.visible=size>.002;
+        if(m.visible){
+          m.quaternion.copy(camera.quaternion);
+          m.rotateZ(.24*Math.sin(t*5+a));
+          m.scale.set(size*.72,size,1);
+        }
+      }
+    }
+    return {...actor,pose,card,shadow,halo};
+  }
+  const commuter=buildCommuter();
+  const walkers=[...chibiDynamicActors,commuter];
+  function updateCommuter(time,trainX) {
+    // A new walker enters at the west edge after the previous rider has left.
+    const t=time>=24.1 ? time-CYCLE_DURATION : time;
+    const mix=THREE.MathUtils.lerp;
+    const u=(a,b)=>THREE.MathUtils.clamp((t-a)/(b-a),0,1);
+    const s=(a,b)=>smoothstep(a,b,t);
+    const group=commuter.group;
+    let x=entryLaneX,z=-4.23,y=0.65,yaw=0,walk=0,sit=0;
+    if(t<2.55) {
+      x=mix(-19.43,-1.68,u(-5.9,2.14));z=0.52;
+      yaw=-Math.PI/2*(1-s(2.16,3.28));walk=1-s(1.97,2.15);
+    } else if(t<5.45) {
+      x=mix(-1.68,entryLaneX,s(2.55,3.37));z=mix(0.52,-4.23,u(2.55,5.45));
+      yaw=-Math.PI/2*(1-s(2.16,3.28));walk=s(2.55,2.72)*(1-s(5.25,5.45));
+    } else if(t>=6.65 && t<9.43) {
+      z=mix(-4.23,-8.15,u(6.65,9.43));
+      walk=s(6.65,6.78);
+    } else if(t>=9.43 && t<12.27) {
+      x=mix(entryLaneX,0.55,s(9.43,10.82));z=mix(-8.15,-10.85,s(9.43,11.21));
+      yaw=-0.52*Math.sin(Math.PI*u(9.43,10.82));walk=1-s(10.79,11.21);
+    } else if(t>=12.27) {
+      const board=u(12.27,13.77);
+      z=mix(-10.85,-13.56,board)-0.754*s(14.13,14.78);
+      x=trainX+mix(1.75,3.30,s(13.77,14.72));
+      yaw=-Math.PI/2*(s(13.57,13.99)+s(14.2,14.74));
+      sit=s(13.96,14.78);
+      y=1.38+0.025*board+0.052*Math.sin(board*Math.PI);
+      walk=s(12.27,12.45)*(1-s(14.28,14.68));
+    }
+    if(t<12.27){
+      y=0.38+0.135*(smoothstep(0.42,0.63,-z)+smoothstep(0.7,0.91,-z));
+      for(let i=0;i<4;i++)y+=0.1825*smoothstep(6.65+i*0.22,6.85+i*0.22,-z);
+    }
+    group.position.set(x,y,z);
+    group.visible=Math.abs(x)<HALF_BASE+0.32;
+    const reach=s(5.28,tapStart)*(1-s(6.09,6.5));
+    commuter.pose(t,walk,reach,sit,yaw);
+    const accepted=t>=tapStart && t<8.42;
+    const open=s(tapStart+0.12,6.32)*(1-s(8.03,8.41));
+    tapArrow.color.setHex(accepted?0x69ffa1:0xffb238);
+    tapRing.color.setHex(accepted?0x39ff9d:0x5bcfff);
+    gateFlapPairs.forEach(pair=>{
+      if(Math.abs(pair.worldX-entryLaneX)>0.01)return;
+      pair.leftPivot.rotation.y=open*Math.PI*0.488;
+      pair.rightPivot.rotation.y=-pair.leftPivot.rotation.y;
+    });
+  }
+
+  // Merge rigid components in their own local frames. Never merge across
+  // a wheel axle, sliding door, sprung body, or folding barrier.
+  const doorRoots=trainSlidingDoors.map(d=>d.group);
+  for(const root of [...trainWheels,...doorRoots]) batchStaticDioramaMeshes(root);
+  for(const body of trainCarBodies) batchStaticDioramaMeshes(body,doorRoots);
+  batchStaticDioramaMeshes(trainGroup,[...trainWheels,...trainCarBodies]);
+
   // Consolidate immutable set dressing by material; animated actors and vehicles remain independent.
   batchStaticDioramaMeshes(dioramaGroup, [
     trainGroup,
@@ -6524,7 +7138,7 @@
     crossingCar2.group,
     birdGroup,
     secondHandPivot,
-    ...chibiDynamicActors.map((actor) => actor.group),
+    ...walkers.map((actor) => actor.group),
     mikotoCokeCan,
     ...gateFlapPairs.flatMap((pair) => [pair.leftPivot, pair.rightPivot]),
     ...barrierPivots.map((barrier) => barrier.pivot),
@@ -6908,22 +7522,22 @@
     day: {
       label: '白昼',
       icon: '☀️',
-      sky: [0xf2f8ff, 0xa9d9fa, 0x52a3ee],
+      sky: [0xbadbf4, 0x81c3f1, 0x4286d8],
       cloudColor: 0xe7eef5,
       fogColor: 0xddebf7,
-      hemiSky: 0xfffdf8,
-      hemiGround: 0xc7def5,
-      hemiIntensity: 0.86,
+      hemiSky: 0xe1eeff,
+      hemiGround: 0xc8c6d8,
+      hemiIntensity: 0.34,
       sunColor: 0xfff7e8,
-      sunIntensity: 1.18,
-      sunPosition: [22, 34, -24],
+      sunIntensity: 0.56,
+      sunPosition: [-15, 30, -25],
       fillColor: 0xdbeeff,
-      fillIntensity: 0.34,
+      fillIntensity: 0.12,
       lampGlass: 0.52,
       lampCore: 1.00,
-      lampGlow: 0.85,
-      lampLight: 0.08,
-      interior: [0.95, 0.85],
+      lampGlow: 0.10,
+      lampLight: 0.0,
+      interior: [0.17, 0.19],
       stars: 0.0,
       nightness: 0.0,
       sunGlow: 0.92,
@@ -6934,22 +7548,22 @@
     sunset: {
       label: '夕阳',
       icon: '🌇',
-      sky: [0xffd7b5, 0xf2a0a4, 0x737ba7],
+      sky: [0xffba8a, 0xe88382, 0x737ba7],
       cloudColor: 0xd9a49f,
       fogColor: 0xe4c6bd,
       hemiSky: 0xffe3c9,
       hemiGround: 0x7d708d,
-      hemiIntensity: 0.58,
-      sunColor: 0xffb36e,
-      sunIntensity: 0.94,
-      sunPosition: [-29, 18, 19],
+      hemiIntensity: 0.265,
+      sunColor: 0xff9d49,
+      sunIntensity: 0.61,
+      sunPosition: [-29, 15, -18],
       fillColor: 0xa8c1ff,
-      fillIntensity: 0.26,
+      fillIntensity: 0.115,
       lampGlass: 1.20,
       lampCore: 1.48,
-      lampGlow: 1.0,
-      lampLight: 0.55,
-      interior: [1.25, 1.12],
+      lampGlow: 0.55,
+      lampLight: 0.28,
+      interior: [0.4, 0.46],
       stars: 0.06,
       nightness: 0.10,
       sunGlow: 0.98,
@@ -6960,25 +7574,25 @@
     blueHour: {
       label: '蓝调时刻',
       icon: '🌆',
-      sky: [0xefc8d8, 0x9db6de, 0x354978],
+      sky: [0xa8b3df, 0x5c7fc3, 0x354978],
       cloudColor: 0x7f8fb0,
       fogColor: 0xaab6d4,
       hemiSky: 0xd7cde4,
       hemiGround: 0x4d6380,
-      hemiIntensity: 0.36,
+      hemiIntensity: 0.205,
       sunColor: 0xaec8ff,
-      sunIntensity: 0.42,
-      sunPosition: [-21, 25, 17],
+      sunIntensity: 0.26,
+      sunPosition: [-23, 15, -16],
       fillColor: 0xbdd4ff,
-      fillIntensity: 0.32,
+      fillIntensity: 0.125,
       lampGlass: 1.48,
       lampCore: 1.85,
-      lampGlow: 1.12,
-      lampLight: 0.92,
-      interior: [1.52, 1.38],
+      lampGlow: 0.74,
+      lampLight: 0.65,
+      interior: [0.69, 0.62],
       stars: 0.46,
       nightness: 0.52,
-      sunGlow: 0.24,
+      sunGlow: 0.018,
       moonGlow: 0.58,
       milkyWay: 0.24,
       body: 'radial-gradient(circle at 50% 38%, #f2cadf 0%, #a9bce2 52%, #34466f 100%)'
@@ -6986,22 +7600,22 @@
     dusk: {
       label: '傍晚',
       icon: '🌙',
-      sky: [0x665f83, 0x344b79, 0x0e1a36],
+      sky: [0x464568, 0x233566, 0x0e1a36],
       cloudColor: 0x3e4f70,
       fogColor: 0x485b7d,
       hemiSky: 0x526686,
       hemiGround: 0x17253b,
-      hemiIntensity: 0.20,
+      hemiIntensity: 0.145,
       sunColor: 0xaac5ff,
-      sunIntensity: 0.30,
-      sunPosition: [-18, 29, -14],
+      sunIntensity: 0.205,
+      sunPosition: [-18, 26, -23],
       fillColor: 0x5178ad,
-      fillIntensity: 0.30,
+      fillIntensity: 0.09,
       lampGlass: 1.78,
       lampCore: 2.15,
-      lampGlow: 1.28,
-      lampLight: 1.38,
-      interior: [1.9, 1.72],
+      lampGlow: 0.86,
+      lampLight: 0.88,
+      interior: [0.86, 0.78],
       stars: 1.0,
       nightness: 1.0,
       sunGlow: 0.0,
@@ -7426,12 +8040,7 @@
   let weatherPhaseTimer = 0.0;
   let lunarPhaseCursor = 0.45; // Continuously evolves through waxing/waning moon phases
 
-  const SUN_BASE_ANCHORS = {
-    day: new THREE.Vector3(-12, 14.2, -23),
-    sunset: new THREE.Vector3(-22, 11.8, -17),
-    blueHour: new THREE.Vector3(-24, 10.6, -16),
-    dusk: new THREE.Vector3(-25, 10.2, -16)
-  };
+
   const MOON_BASE_ANCHOR = new THREE.Vector3(-15, 14.0, -22);
   const _celestialTarget = new THREE.Vector3();
 
@@ -7443,15 +8052,9 @@
     // Keep phase within visible crescent/quarter/gibbous/full range (-2.35 to +2.35 rad)
     moonMaterial.uniforms.uPhaseAngle.value = Math.sin(lunarPhaseCursor) * 2.32;
 
-    // Smoothly arc the Sun and Moon across the high sky
-    const orbitProgress = (timePhaseTimer / AUTO_PERIOD_DURATION) + Math.sin(elapsed * 0.08) * 0.12;
-    const baseSun = SUN_BASE_ANCHORS[atmosphereState.time] || SUN_BASE_ANCHORS.day;
-    _celestialTarget.set(
-      baseSun.x + Math.cos(elapsed * 0.045) * 6.5 - (orbitProgress - 0.5) * 7.5,
-      baseSun.y + Math.sin(elapsed * 0.06) * 1.4,
-      baseSun.z
-    );
-    sunSprite.position.lerp(_celestialTarget, 0.08);
+    // Keep the solar disc on the same bearing as the key light during transitions.
+    sunSprite.position.copy(sunLight.position).normalize().multiplyScalar(32);
+    const orbitProgress = timePhaseTimer / AUTO_PERIOD_DURATION + Math.sin(elapsed * 0.08) * 0.12;
 
     _celestialTarget.set(
       MOON_BASE_ANCHOR.x + Math.sin(elapsed * 0.04) * 7.2 - (orbitProgress - 0.5) * 6.0,
@@ -7554,7 +8157,9 @@
   snowSurfaceTexture.wrapT = THREE.RepeatWrapping;
   snowSurfaceTexture.repeat.set(3, 3);
 
-  const snowCapMaterial = new THREE.MeshBasicMaterial({
+  const snowCapMaterial = new THREE.MeshToonMaterial({
+    gradientMap: toonGradient,
+    emissive: 0x6783a3, emissiveIntensity: 0.25,
     map: snowSurfaceTexture,
     color: 0xffffff,
     transparent: true,
@@ -7578,46 +8183,14 @@
     cap.renderOrder = 3;
     cap.visible = false;
     parent.add(cap);
+    cap.receiveShadow = true;
     snowCapMeshes.push(cap);
     return cap;
   }
 
-  [
-    [-3.85, -1.48, -0.36],
-    [3.85, -1.48, -0.36],
-    [-3.85, 1.48, 0.36],
-    [4.78, 1.48, 0.36]
-  ].forEach(([x, z, rx]) => {
-    addSnowCap(
-      roofGroup,
-      x === 4.78 ? 2.30 : 4.12,
-      3.36,
-      new THREE.Vector3(x, 0.69, z),
-      new THREE.Euler(rx, 0, 0)
-    );
-  });
-  addSnowCap(
-    roofGroup,
-    11.86,
-    0.23,
-    new THREE.Vector3(0, 1.35, 0)
-  );
-  [-1, 1].forEach((side) => {
-    addSnowCap(
-      roofGroup,
-      2.38,
-      2.16,
-      new THREE.Vector3(gableX + side * 1.08, 1.27, 2.02),
-      new THREE.Euler(0, 0, -side * 0.52)
-    );
-  });
-  addSnowCap(
-    canopyGroup,
-    19.42,
-    3.20,
-    new THREE.Vector3(0, 2.90, -0.05),
-    new THREE.Euler(0.06, 0, 0)
-  );
+  for (const { panel, width, length, snow } of roofSurfaces) {
+    addSnowCap(panel, width, length, new THREE.Vector3(0, snow, 0));
+  }
 
   const wetRoofMaterial = new THREE.MeshBasicMaterial({
     color: 0x4d7894,
@@ -7645,43 +8218,24 @@
     wetRoofMeshes.push(wetRoof);
   }
 
-  [
-    [-3.85, -1.48, -0.36],
-    [3.85, -1.48, -0.36],
-    [-3.85, 1.48, 0.36],
-    [4.78, 1.48, 0.36]
-  ].forEach(([x, z, rx]) => {
-    addWetRoof(
-      roofGroup,
-      x === 4.78 ? 2.30 : 4.12,
-      3.36,
-      new THREE.Vector3(x, 0.692, z),
-      new THREE.Euler(rx, 0, 0)
-    );
-  });
-  addWetRoof(
-    roofGroup,
-    11.86,
-    0.23,
-    new THREE.Vector3(0, 1.352, 0)
-  );
-  [-1, 1].forEach((side) => {
-    addWetRoof(
-      roofGroup,
-      2.38,
-      2.16,
-      new THREE.Vector3(gableX + side * 1.08, 1.272, 2.02),
-      new THREE.Euler(0, 0, -side * 0.52)
-    );
-  });
-  addWetRoof(
-    canopyGroup,
-    19.42,
-    3.20,
-    new THREE.Vector3(0, 2.902, -0.05),
-    new THREE.Euler(0.06, 0, 0)
-  );
+  for (const { panel, width, length, wet } of roofSurfaces) {
+    if (wet) addWetRoof(panel, width, length, new THREE.Vector3(0, wet, 0));
+  }
 
+  // Cut out sheltered patches on both the snow and the rain overlay.
+  const shelterGLSL = `
+    float reach(vec2 p, vec2 size) {
+      vec2 edge=abs(p)-size;
+      return max(edge.x,edge.y);
+    }
+    float exposureAt(vec2 p) {
+      float edge=min(reach(p+vec2(2.2,4.2),vec2(6.08,3.4)),
+                     reach(p+vec2(0.75,3.71),vec2(2.42,3.94)));
+      edge=min(edge,reach(p+vec2(3.2,9.45),vec2(9.8,1.67)));
+      edge=min(edge,reach(p+vec2(13.8,-2.4),vec2(2.42,1.48)));
+      return smoothstep(-0.24,0.21,edge);
+    }
+  `;
   const snowGroundMaterial = new THREE.ShaderMaterial({
     uniforms: {
       uAmount: { value: 0 },
@@ -7701,6 +8255,7 @@
       }
     `,
     fragmentShader: `
+      ${shelterGLSL}
       uniform float uAmount;
       uniform float uTime;
       varying vec3 vWorldPos;
@@ -7723,6 +8278,8 @@
       }
 
       void main() {
+        float exposure=exposureAt(vWorldPos.xz);
+        if (exposure < 0.001) discard;
         float n = valueNoise(vWorldPos.xz * 0.72) * 0.62
                 + valueNoise(vWorldPos.xz * 1.85 + 11.0) * 0.38;
         float threshold = mix(0.92, -0.12, clamp(uAmount, 0.0, 1.0));
@@ -7733,7 +8290,7 @@
           24.0
         ) * 0.08 * uAmount;
         vec3 col = vec3(0.85, 0.91, 0.98) + sparkle;
-        float alpha = (film + cover * 0.46) * (0.65 + uAmount * 0.35);
+        float alpha = exposure * (film + cover * 0.46) * (0.65 + uAmount * 0.35);
         if (alpha < 0.008) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -7783,6 +8340,7 @@
       }
     `,
     fragmentShader: `
+      ${shelterGLSL}
       uniform float uWetness;
       uniform float uNight;
       uniform float uTime;
@@ -7806,7 +8364,8 @@
       }
 
       void main() {
-        if (uWetness < 0.08) discard;
+        float exposure=exposureAt(vWorldPos.xz);
+        if (uWetness < 0.08 || exposure < 0.001) discard;
         // Localized organic water-film patches on the ground
         float patchNoise = valueNoise(vWorldPos.xz * 0.42) * 0.65
                          + valueNoise(vWorldPos.xz * 1.15 + 7.3) * 0.35;
@@ -7834,7 +8393,7 @@
         float roadScale = mix(1.0, 0.68, isRoad);
         float alpha = uWetness * patchMask * (0.16 + caustics * 0.12 + tileBevel * 0.08 * (1.0 - isRoad)) * roadScale;
         if (alpha < 0.008) discard;
-        gl_FragColor = vec4(col, alpha);
+        gl_FragColor = vec4(col, alpha * exposure);
       }
     `
   });
@@ -8076,7 +8635,7 @@
           const vHeading = Math.atan2(vdx, vdz);
           spawnVehicleTireTracks(
             vGroup.position.x,
-            0.256,
+            vGroup.position.y + 0.006,
             vGroup.position.z,
             vHeading,
             0.54 * (vGroup.scale.x || 0.9)
@@ -8087,7 +8646,7 @@
       vTrace.previous.copy(vGroup.position);
     }
 
-    for (const actor of chibiDynamicActors) {
+    for (const actor of walkers) {
       const group = actor.group;
       if (!actor.weatherTrace) {
         actor.weatherTrace = {
@@ -8115,7 +8674,8 @@
       const dx = group.position.x - trace.previous.x;
       const dz = group.position.z - trace.previous.z;
       const distance = Math.hypot(dx, dz);
-      const onGround = actor.groundedFootsteps !== false && group.position.y < 1.42;
+      const onGround = actor.groundedFootsteps !== false && group.position.y < 1.42 &&
+        !underStationRoof(group.position.x,group.position.y,group.position.z);
       if (distance > 0.0005 && distance < 1.2 && onGround) {
         const heading = Math.atan2(dx, dz);
         trace.distance += distance;
@@ -8167,6 +8727,20 @@
     flake.z = (Math.random() - 0.5) * weatherHalfDepth * 2;
   }
 
+  // World-space undersides of the rebuilt roofs, including the glazed section.
+  function underStationRoof(x, y, z) {
+    const bz = z - bikeShedGroup.position.z;
+    if (Math.abs(x-bikeShedGroup.position.x)<=2.42 && Math.abs(bz)<=1.48) return y < 0.38 + arcY(bz);
+    if (x >= -HALF_BASE && x <= tunnelMouthX && Math.abs(z-trackCenterZ) <= 2.1) return y < 6.36;
+    if (x >= -13 && x <= 6.6 && z >= -11.125 && z <= -7.775)
+      return y < 4.24 - (z + 9.45) * 0.074;
+    const u = Math.abs(x - stationGroup.position.x - gableX);
+    const v = z - stationGroup.position.z;
+    if (u <= eave && v >= -3.45 && v <= 4.43)
+      return y < stationGroup.position.y + peak - pitch * u;
+    return Math.abs(x - stationGroup.position.x) <= 6.08 && Math.abs(v) <= 3.4 &&
+      y < stationGroup.position.y + 4.3 - 0.30 * Math.abs(v);
+  }
   function updateWeatherParticles(delta, elapsed) {
     rainSystem.visible = atmosphereCurrent.rain > 0.012;
     rainMaterial.opacity = 0.58 * atmosphereCurrent.rain;
@@ -8176,7 +8750,7 @@
         drop.y -= drop.speed * (0.72 + atmosphereCurrent.rain * 0.28) * delta;
         drop.x -= (1.8 + Math.sin(elapsed * 0.7 + i) * 0.18) * delta;
         drop.z += 0.24 * delta;
-        if (drop.y < 0.22 || drop.x < -weatherHalfWidth - 2) {
+        if (drop.y < 0.22 || drop.x < -weatherHalfWidth - 2 || underStationRoof(drop.x, drop.y, drop.z)) {
           resetRainDrop(drop, true);
         }
         const offset = i * 6;
@@ -8201,7 +8775,7 @@
           0.20
         ) * delta;
         flake.z += Math.cos(elapsed * 0.54 + flake.phase) * flake.drift * 0.55 * delta;
-        if (flake.y < 0.26 || flake.x > weatherHalfWidth + 2) {
+        if (flake.y < 0.26 || flake.x > weatherHalfWidth + 2 || underStationRoof(flake.x, flake.y, flake.z)) {
           resetSnowFlake(flake, true);
         }
         const offset = i * 3;
@@ -8213,8 +8787,8 @@
     }
   }
 
-  function updateAtmosphere(delta, elapsed) {
-    const blend = 1.0 - Math.exp(-delta * 2.8);
+  function updateAtmosphere(delta, elapsed, instant = false) {
+    const blend = instant ? 1 : 1.0 - Math.exp(-delta * 2.8);
     skyMat.uniforms.uHorizon.value.lerp(atmosphereTarget.sky[0], blend);
     skyMat.uniforms.uMidSky.value.lerp(atmosphereTarget.sky[1], blend);
     skyMat.uniforms.uZenith.value.lerp(atmosphereTarget.sky[2], blend);
@@ -8295,6 +8869,17 @@
     lampGlowMat.opacity = atmosphereCurrent.lampGlow;
     interiorLight1.intensity = atmosphereCurrent.interiorA;
     interiorLight2.intensity = atmosphereCurrent.interiorB;
+    const localLight = atmosphereCurrent.interiorA;
+    porchLight.intensity = localLight * 1.65;
+    platformLights.forEach((light) => { light.intensity = localLight * 1.17; });
+    const evening = smoothstep(0.18, 0.86, localLight);
+    stationGlass.uniforms.uEvening.value = evening;
+    const night = atmosphereCurrent.nightness;
+    blossomTint.value.setRGB(1 - 0.31 * night, 1 - 0.28 * night, 1 - 0.12 * night);
+    stationGlow.opacity = 0.07 + 0.64 * evening;
+    poolMat.opacity = 0.026 + evening * 0.34;
+    lampMilk.emissiveIntensity = atmosphereCurrent.interiorA * 1.25;
+    stationNameMat.color.setRGB(0.94, 0.87 - atmosphereCurrent.nightness * 0.18, 0.72 - atmosphereCurrent.nightness * 0.33);
     streetLampLights.forEach((light) => {
       light.intensity = atmosphereCurrent.lampLight;
     });
@@ -8329,7 +8914,7 @@
     const snowVisual = smoothstep(0.015, 0.96, weatherAccumulation.snow);
     globalUniforms.uSnowCover.value = snowVisual;
     snowGroundMaterial.uniforms.uAmount.value = snowVisual;
-    snowCapMaterial.opacity = snowVisual * 0.95;
+    snowCapMaterial.opacity = snowVisual * 0.86;
     snowCapMeshes.forEach((mesh) => {
       mesh.visible = snowVisual > 0.018;
     });
@@ -8476,9 +9061,10 @@
   }
 
   Object.assign(atmosphereTarget, buildAtmosphereTarget());
-  sunSprite.position.copy(SUN_BASE_ANCHORS[atmosphereState.time]);
+
   moonSprite.position.copy(MOON_BASE_ANCHOR);
   initializeAtmosphereControls();
+  updateAtmosphere(0, 0, true);
 
   window.sakuraAtmosphere = {
     setTime: (time) => setAtmosphereState({ time }),
@@ -8506,41 +9092,13 @@
     updateAtmosphere(delta, elapsed);
 
     // 1. Animate Commuter Train
-    const trainStopX = -1.2;
-    let trainX = -28.0;
-    let trainSpeed = 0.0;
-    let trainOpacity = 0.0;
-    let doorSlide = 0.0;
-
-    if (tCycle < 2.2) {
-      trainX = -28.0;
-      trainSpeed = 0.0;
-      trainOpacity = 0.0;
-    } else if (tCycle < 11.2) {
-      const u = (tCycle - 2.2) / 9.0;
-      const easeOut = 1.0 - Math.pow(1.0 - u, 2.6);
-      trainX = THREE.MathUtils.lerp(-24.5, trainStopX, easeOut);
-      trainSpeed = (1.0 - u) * 5.2;
-      trainOpacity = smoothstep(2.2, 4.0, tCycle);
-    } else if (tCycle < 16.4) {
-      trainX = trainStopX;
-      trainSpeed = 0.0;
-      trainOpacity = 1.0;
-      doorSlide = smoothstep(11.4, 12.2, tCycle) * (1.0 - smoothstep(15.2, 16.0, tCycle));
-    } else if (tCycle < 25.8) {
-      const u = (tCycle - 16.4) / 9.4;
-      const easeIn = Math.pow(u, 2.2);
-      trainX = THREE.MathUtils.lerp(trainStopX, 26.5, easeIn);
-      trainSpeed = u * 6.0;
-      trainOpacity = 1.0 - smoothstep(23.6, 25.6, tCycle);
-    } else {
-      trainX = 28.0;
-      trainSpeed = 0.0;
-      trainOpacity = 0.0;
-    }
-
+    const motion = railState(tCycle);
+    const trainX = motion.x;
+    const trainSpeed = motion.speed;
+    const trainOpacity = motion.visible ? 1 : 0;
+    const doorSlide = smoothstep(11.4, 12.2, tCycle) * (1 - smoothstep(15.2, 16, tCycle));
     const vibration = THREE.MathUtils.clamp(trainSpeed / 5.0, 0.0, 1.0) * trainOpacity;
-    const crossingClosed = smoothstep(2.0, 3.2, tCycle) * (1.0 - smoothstep(23.4, 24.6, tCycle));
+    const crossingClosed = motion.barrier;
 
     globalUniforms.uTrainOpacity.value = trainOpacity;
     puddleUniforms.uTrainX.value = trainX;
@@ -8555,7 +9113,7 @@
     });
 
     trainWheels.forEach((w) => {
-      w.rotation.z -= trainSpeed * delta * 2.8;
+      w.rotation.z = -trainX / 0.30;
     });
 
     trainSlidingDoors.forEach((d) => {
@@ -8576,25 +9134,22 @@
     }
 
     // 3. Animate Road Vehicles
-    let taxiX = 0, taxiZ = 11.4, taxiYaw = -Math.PI / 2, taxiSpeed = 0, taxiDoorAngle = 0;
+    let taxiX = 0, taxiZ = 11.4, taxiYaw = -Math.PI / 2, taxiDoorAngle = 0;
     if (tCycle < 10.5) {
       const u = tCycle / 10.5;
       taxiX = THREE.MathUtils.lerp(-18.2, -5.8, u);
       taxiZ = 11.4;
       taxiYaw = -Math.PI / 2;
-      taxiSpeed = 1.35;
     } else if (tCycle < 14.5) {
       const u = (tCycle - 10.5) / 4.0;
       const ease = smoothstep(0.0, 1.0, u);
       taxiX = THREE.MathUtils.lerp(-5.8, -0.8, ease);
       taxiZ = THREE.MathUtils.lerp(11.4, 10.3, ease);
       taxiYaw = -Math.PI / 2 + Math.sin(ease * Math.PI) * 0.22;
-      taxiSpeed = (1.0 - ease * 0.85) * 1.35;
     } else if (tCycle < 19.0) {
       taxiX = -0.8;
       taxiZ = 10.3;
       taxiYaw = -Math.PI / 2;
-      taxiSpeed = 0.0;
       const doorT = tCycle - 14.5;
       taxiDoorAngle = smoothstep(0.0, 0.9, doorT) * (1.0 - smoothstep(3.4, 4.2, doorT)) * 0.82;
     } else if (tCycle < 28.2) {
@@ -8603,51 +9158,33 @@
       taxiX = THREE.MathUtils.lerp(-0.8, 18.2, ease);
       taxiZ = THREE.MathUtils.lerp(10.3, 11.4, smoothstep(0.0, 0.35, u));
       taxiYaw = -Math.PI / 2 - Math.sin(smoothstep(0.0, 0.35, u) * Math.PI) * 0.22;
-      taxiSpeed = u * 2.4;
     } else {
       taxiX = 24.0;
       taxiZ = 11.4;
       taxiYaw = -Math.PI / 2;
-      taxiSpeed = 0.0;
     }
     taxiVehicle.group.visible = tCycle < 28.2;
     taxiVehicle.group.position.set(taxiX, 0.25, taxiZ);
     taxiVehicle.group.rotation.y = taxiYaw;
     taxiVehicle.rearDoorPivot.rotation.y = -taxiDoorAngle;
-    taxiVehicle.wheels.forEach((w) => { w.rotation.x += taxiSpeed * delta * 3.2; });
+    taxiVehicle.wheels.forEach((w) => { w.rotation.x = -taxiX / (0.24 * taxiVehicle.group.scale.x); });
 
-    let car1Z = 0, car1Speed = 0;
+    let car1Z;
     if (tCycle < 9.5) {
       const u = tCycle / 9.5;
       const ease = 1.0 - Math.pow(1.0 - u, 2.0);
       car1Z = THREE.MathUtils.lerp(17.8, -9.5, ease);
-      car1Speed = (1.0 - u) * 2.5;
-    } else if (tCycle < 24.8) {
-      car1Z = -9.5;
-      car1Speed = 0.0;
     } else {
-      const u = (tCycle - 24.8) / 5.2;
-      const ease = Math.pow(u, 1.5);
-      car1Z = THREE.MathUtils.lerp(-9.5, -18.4, ease);
-      car1Speed = u * 2.8;
+      const u = smoothstep(releaseAt, CYCLE_DURATION, tCycle);
+      car1Z = THREE.MathUtils.lerp(-9.5, -17.72, u);
     }
-    crossingCar1.group.position.set(12.95, 0.25, car1Z);
-    crossingCar1.group.rotation.y = 0;
-    crossingCar1.wheels.forEach((w) => { w.rotation.x -= car1Speed * delta * 3.2; });
+    driveCrossing(crossingCar1,12.95,car1Z,1);
 
-    let car2Z = -17.6, car2Speed = 0;
-    if (tCycle < 24.8) {
-      car2Z = -17.6;
-      car2Speed = 0.0;
-    } else {
-      const u = (tCycle - 24.8) / 5.2;
-      const ease = smoothstep(0.0, 1.0, u);
-      car2Z = THREE.MathUtils.lerp(-17.6, 17.8, ease);
-      car2Speed = 3.2;
-    }
-    crossingCar2.group.position.set(15.05, 0.25, car2Z);
-    crossingCar2.group.rotation.y = Math.PI;
-    crossingCar2.wheels.forEach((w) => { w.rotation.x -= car2Speed * delta * 3.2; });
+    // Continue south across the cycle boundary, outside the train's path
+    // before the next warning. Both approaches wait until the arms are upright.
+    const roadTime = (tCycle + CYCLE_DURATION - releaseAt) % CYCLE_DURATION;
+    const car2Z = roadTime < 8.8 ? THREE.MathUtils.lerp(-17.67, 17.72, smoothstep(0, 8.8, roadTime)) : -17.67;
+    driveCrossing(crossingCar2,15.05,car2Z,-1);
 
     // 4. Animate the 5 Characters
     function updateBoardingPassenger(actor, doorWorldX, seatRelX, waitDoneTime, phaseSeed, approachFn) {
@@ -9135,7 +9672,7 @@
         passengerBoardD.group.position.copy(portalPos).lerp(seatPos, seatU);
       }
       passengerBoardD.group.rotation.y = taxiYaw;
-      setPersonVehicleApproachPose(passengerBoardD, 1.1, elapsed, 4.1, smoothstep(0.25, 1.0, u));
+      setPersonVehicleApproachPose(passengerBoardD, 1.1, elapsed, 4.1, smoothstep(0.03, 0.58, u));
     } else if (tCycle < 28.0) {
       // Seated in the rear seat as the door closes and the taxi pulls away East
       setPersonVehicleLocalPosition(passengerBoardD, taxiVehicle.group, TAXI_REAR_SEAT_LOCAL);
@@ -9310,28 +9847,8 @@
       tripodFlash.scale.setScalar(0.34 + 0.34 * flashA);
     }
 
+    updateCommuter(tCycle, trainX);
     updateFootprintAndSplash(delta);
-
-    // Ticket Gate Barrier Flaps
-    const activePedestrians = [passengerBoardB];
-    gateFlapPairs.forEach((fp) => {
-      let someoneNear = false;
-      for (let pIdx = 0; pIdx < activePedestrians.length; pIdx++) {
-        const ped = activePedestrians[pIdx].group;
-        if (
-          ped.visible &&
-          ped.position.y < 1.2 &&
-          Math.abs(ped.position.x - fp.worldX) < 0.45 &&
-          Math.abs(ped.position.z - (-5.3)) < 1.35
-        ) {
-          someoneNear = true;
-          break;
-        }
-      }
-      const targetAngle = someoneNear ? Math.PI * 0.46 : 0.0;
-      fp.leftPivot.rotation.y += (targetAngle - fp.leftPivot.rotation.y) * Math.min(1.0, delta * 10.0);
-      fp.rightPivot.rotation.y += (-targetAngle - fp.rightPivot.rotation.y) * Math.min(1.0, delta * 10.0);
-    });
 
     // 5. Animate Fountain Water Droplets
     const gravity = 5.8;
@@ -9393,9 +9910,14 @@
 
     // 7. Animate Catenary & Overhead Wire Vibration
     const pantographWorldX = trainX - 2.2;
+    let contactY=5.005;
     for (let w = 0; w < dynamicWires.length; w++) {
       const wire = dynamicWires[w];
       const posAttr = wire.geo.attributes.position;
+      if(wire.isCatenary && wire.yBase===5.02 && pantographWorldX>=wire.x1 && pantographWorldX<=wire.x2){
+        const point=(pantographWorldX-wire.x1)/(wire.x2-wire.x1);
+        contactY=wire.yBase+Math.sin(point*Math.PI)*(-wire.sag+Math.sin(elapsed*38+point*3.14)*0.032*vibration);
+      }
       const spanClose = wire.isCatenary && pantographWorldX >= wire.x1 - 1.5 && pantographWorldX <= wire.x2 + 1.5;
       for (let i = 0; i <= wire.segs; i++) {
         const u = i / wire.segs;
@@ -9407,6 +9929,8 @@
       }
       posAttr.needsUpdate = true;
     }
+
+    pantographGroup.scale.y=(contactY-trainGroup.position.y-pantographGroup.position.y)/1.4;
 
     // 8. Animate Level Crossing Barriers, Warning Lights, Railway Signal, Clock & Ticket Gates
     barrierPivots.forEach((b) => {
@@ -9425,9 +9949,16 @@
       warningGlowMats[1].opacity = 0.0;
     }
 
-    sigGreenMat.emissiveIntensity = tCycle > 26.0 || tCycle < 2.0 ? 1.1 : 0.08;
-    sigYellowMat.emissiveIntensity = tCycle >= 2.0 && tCycle < 11.8 ? 1.1 : 0.08;
-    sigRedMat.emissiveIntensity = tCycle >= 11.8 && tCycle <= 26.0 ? 1.1 : 0.08;
+    // West-facing rail signal. Road traffic follows the barriers separately.
+    const approaching = tCycle >= 2.2 && tCycle < 11.2;
+    const departing = tCycle >= leaveAt - 0.5 && crossingClosed === 1 &&
+      trainX + trainHalfLength < signalPost.position.x;
+    const litLens = departing ? sigGreenMat : approaching ? sigYellowMat : sigRedMat;
+    for (const lens of [sigGreenMat, sigYellowMat, sigRedMat]) {
+      if (lens === litLens) lens.color.copy(lens.emissive);
+      else lens.color.setHex(0x152028);
+      lens.emissiveIntensity = lens === litLens ? 1.1 : 0;
+    }
 
     const fastBlink = (Math.floor(elapsed * 8.0) % 2 === 0) ? 1.0 : 0.08;
     const yellowPulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(elapsed * 14.0));
@@ -9470,7 +10001,7 @@
     secondHandPivot.rotation.z = -Math.floor(elapsed) * (Math.PI * 2 / 60);
 
     gateIndicators.forEach((gi) => {
-      gi.mat.emissiveIntensity = 0.45 + 0.55 * Math.sin(elapsed * 4.2 + gi.phase);
+      gi.mat.emissiveIntensity = 0.58 + 0.22 * Math.sin(elapsed * 2.8 + gi.phase);
     });
 
     // 9. Animate Little Bird
